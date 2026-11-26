@@ -137,7 +137,7 @@ body {
 .VPHero {
 	position: relative;
 	z-index: 1;
-	padding-top: 52px !important;
+	padding-top: calc(var(--vp-nav-height) + var(--vp-layout-top-height, 0px) + 36px) !important;
 }
 
 .VPHero .name {
