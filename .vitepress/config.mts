@@ -1,6 +1,10 @@
 import { defineConfig } from "vitepress";
 
+const configuredBase = process.env.PI_ANALYSIS_BASE ?? "/";
+const base = configuredBase.endsWith("/") ? configuredBase : `${configuredBase}/`;
+
 export default defineConfig({
+	base,
 	lang: "zh-CN",
 	title: "Pi 实现解析",
 	titleTemplate: ":title · Pi 实现解析",
@@ -8,7 +12,7 @@ export default defineConfig({
 	cleanUrls: true,
 	lastUpdated: true,
 	head: [
-		["link", { rel: "icon", type: "image/svg+xml", href: "/pi-mark.svg" }],
+		["link", { rel: "icon", type: "image/svg+xml", href: `${base}pi-mark.svg` }],
 		["meta", { name: "theme-color", content: "#111111" }],
 	],
 	vite: {
