@@ -1,6 +1,6 @@
 # 会话、持久化与上下文压缩
 
-> 分析基线：pi 1.6.1，git commit `ef17a41ad`。源码引用均以仓库根目录为基准；`packages/coding-agent/docs/` 下的用户文档只用于定位主题，结论以源码为准。
+> 分析基线：pi 1.9.1 · commit 7cf495dd7。源码引用均以仓库根目录为基准；`packages/coding-agent/docs/` 下的用户文档只用于定位主题，结论以源码为准。
 
 会话不是一段不断被改写的聊天记录，而是一棵只追加的条目树。磁盘上保存的是原始事件：消息、模型切换、用量、压缩、分支摘要、标签和扩展数据。发给模型的上下文不落盘，而是在每次请求前从当前叶子回溯、选择最新的压缩边界、应用 `context_edit`，再映射成 `AgentMessage`。理解这条链路，才能解释为什么压缩掉历史不会丢计费、为什么压缩后仍能回到压缩前的分支，以及为什么恢复会话时模型和 thinking level 能一起回来。
 
@@ -17,11 +17,11 @@
 
 ### 文件位置、文件名与 ID
 
-默认目录由 cwd 编码而来：去掉开头的路径分隔符，把 `/`、`\`、`:` 替换成 `-`，再包在 `--` 之间，放在 `<agentDir>/sessions/` 下（`packages/coding-agent/src/core/session-manager.ts:592-605`）。`agentDir` 默认是 `~/.pi/agent`，可由 `PI_CODING_AGENT_DIR` 覆盖（`packages/coding-agent/src/config.ts:630-636`）；session 根目录则是 `getSessionsDir()`（`packages/coding-agent/src/config.ts:674-676`）。`--session-dir`、`PI_CODING_AGENT_SESSION_DIR` 和 settings 中的 `sessionDir` 可以整体替换这个位置，CLI 参数优先级最高（`packages/coding-agent/src/main.ts:737-741`）。
+默认目录由 cwd 编码而来：去掉开头的路径分隔符，把 `/`、`\`、`:` 替换成 `-`，再包在 `--` 之间，放在 `<agentDir>/sessions/` 下（`packages/coding-agent/src/core/session-manager.ts:592-605`）。`agentDir` 默认是 `~/.pi/agent`，可由 `PI_CODING_AGENT_DIR` 覆盖（`packages/coding-agent/src/config.ts:637-652`）；session 根目录则是 `getSessionsDir()`（`packages/coding-agent/src/config.ts:690-692`）。`--session-dir`、`PI_CODING_AGENT_SESSION_DIR` 和 settings 中的 `sessionDir` 可以整体替换这个位置，CLI 参数优先级最高（`packages/coding-agent/src/main.ts:746-750`）。
 
-默认文件名是 `<ISO 时间戳>_<session-id>.jsonl`，其中时间戳里的 `:` 和 `.` 被替换成 `-`（`packages/coding-agent/src/core/session-manager.ts:1091-1092`）。session id 默认是 UUIDv7；调用方可以通过 SDK 或 `--session-id` 指定，但必须满足“首尾字母数字、中间只允许字母数字、`.`、`_`、`-`”的规则（`packages/coding-agent/src/core/session-manager.ts:264-274`）。entry id 是 8 位十六进制，冲突时最多重试 100 次，仍冲突则退回完整 UUID（`packages/coding-agent/src/core/session-manager.ts:276-284`）。
+默认文件名是 `<ISO 时间戳>_<session-id>.jsonl`，其中时间戳里的 `:` 和 `.` 被替换成 `-`（`packages/coding-agent/src/core/session-manager.ts:1099-1100`）。session id 默认是 UUIDv7；调用方可以通过 SDK 或 `--session-id` 指定，但必须满足“首尾字母数字、中间只允许字母数字、`.`、`_`、`-`”的规则（`packages/coding-agent/src/core/session-manager.ts:264-274`）。entry id 是 8 位十六进制，冲突时最多重试 100 次，仍冲突则退回完整 UUID（`packages/coding-agent/src/core/session-manager.ts:276-284`）。
 
-文件不是创建 session 时立刻出现的。`newSession()` 只在内存里生成 header，并记录目标路径（`packages/coding-agent/src/core/session-manager.ts:1069-1095`）；真正写盘发生在 `_persist()`：只有出现 user 或 assistant 消息后，才用 `openSync(..., "wx")` 一次性写出 header 和此前的设置条目，之后改为 `appendFileSync` 追加（`packages/coding-agent/src/core/session-manager.ts:1178-1201`）。这样“打开 pi、设置模型、退出”不会留下空文件；从 user 消息开始写，也保证第一轮回复没完成时提示词已经落盘。
+文件不是创建 session 时立刻出现的。`newSession()` 只在内存里生成 header，并记录目标路径（`packages/coding-agent/src/core/session-manager.ts:1077-1103`）；真正写盘发生在 `_persist()`：只有出现 user 或 assistant 消息后，才用 `openSync(..., "wx")` 一次性写出 header 和此前的设置条目，之后改为 `appendFileSync` 追加（`packages/coding-agent/src/core/session-manager.ts:1194-1218`）。这样“打开 pi、设置模型、退出”不会留下空文件；从 user 消息开始写，也保证第一轮回复没完成时提示词已经落盘。
 
 ### Header 与版本
 
@@ -44,7 +44,7 @@ interface SessionHeader {
 | v2 | `id`/`parentId` 树 | 把 `hookMessage` 角色改名为 `custom` |
 | v3 | 当前格式 | 无 |
 
-迁移函数是 `migrateV1ToV2`、`migrateV2ToV3` 和总入口 `migrateToCurrentVersion`（`packages/coding-agent/src/core/session-manager.ts:286-352`）。header 没有 `version` 时按 1 处理；迁移会原地修改 entry，加载后由 `_rewriteFile()` 用 `w` 重写整个文件（`packages/coding-agent/src/core/session-manager.ts:1097-1113`）。
+迁移函数是 `migrateV1ToV2`、`migrateV2ToV3` 和总入口 `migrateToCurrentVersion`（`packages/coding-agent/src/core/session-manager.ts:286-352`）。header 没有 `version` 时按 1 处理；迁移会原地修改 entry，加载后由 `_rewriteFile()` 用 `w` 重写整个文件（`packages/coding-agent/src/core/session-manager.ts:1105-1121`）。
 
 ### Entry 类型
 
@@ -64,7 +64,7 @@ interface SessionHeader {
 | `label` | `targetId`、`label` | 否 | 用户书签 |
 | `session_info` | `name?` | 否 | 会话显示名 |
 
-类型定义与字段来源分别在 `packages/coding-agent/src/core/session-manager.ts:64-180`；`usage` 不参与上下文但计入统计，`custom` 只给扩展读回状态，`label` 和 `session_info` 只影响 UI 与选择器。`getUsageCostBreakdown()` 会把 assistant、`usage`、toolResult 的 usage、compaction/branch summary 的 usage 分到不同 key（模型名或 `Tools/summaries`）（`packages/coding-agent/src/core/usage-totals.ts:63-99`）；`getSessionStats()` 则遍历全部 entry，包括压缩掉的历史（`packages/coding-agent/src/core/agent-session.ts:4359-4395`）。
+类型定义与字段来源分别在 `packages/coding-agent/src/core/session-manager.ts:64-180`；`usage` 不参与上下文但计入统计，`custom` 只给扩展读回状态，`label` 和 `session_info` 只影响 UI 与选择器。`getUsageCostBreakdown()` 会把 assistant、`usage`、toolResult 的 usage、compaction/branch summary 的 usage 分到不同 key（模型名或 `Tools/summaries`）（`packages/coding-agent/src/core/usage-totals.ts:66-102`）；`getSessionStats()` 则遍历全部 entry，包括压缩掉的历史（`packages/coding-agent/src/core/agent-session.ts:4410-4446`）。
 
 ### 一段 JSONL
 
@@ -97,7 +97,7 @@ interface SessionHeader {
 
 ### parentId 树与叶子
 
-树形关系只有一条规则：非空 `parentId` 指向父 entry；`parentId: null` 是根。第一个 entry 初始为根；`branch()` 只移动叶子指针，不复制或删除已有 entry（`packages/coding-agent/src/core/session-manager.ts:1601-1606`）；`resetLeaf()` 把叶子设为 `null`，下一次追加会创建新的根（同文件 `:1613-1615`）。`getTree()` 把孤儿（父 id 找不到）也当作根返回，并按时间戳排序子节点（`packages/coding-agent/src/core/session-manager.ts:1551-1589`）。
+树形关系只有一条规则：非空 `parentId` 指向父 entry；`parentId: null` 是根。第一个 entry 初始为根；`branch()` 只移动叶子指针，不复制或删除已有 entry（`packages/coding-agent/src/core/session-manager.ts:1618-1623`）；`resetLeaf()` 把叶子设为 `null`，下一次追加会创建新的根（同文件 `:1613-1615`）。`getTree()` 把孤儿（父 id 找不到）也当作根返回，并按时间戳排序子节点（`packages/coding-agent/src/core/session-manager.ts:1568-1606`）。
 
 ```text
 system(a1) ── user(b2) ── assistant(c3) ── toolResult(d4) ── modelChange(e5)
@@ -111,17 +111,17 @@ system(a1) ── user(b2) ── assistant(c3) ── toolResult(d4) ── mod
 
 `b8` 的 `firstKeptEntryId` 指回 `b2`；`f2` 的 `parentId` 是 `b2`，`fromId` 是旧叶 `e1`。图里只保留与压缩、编辑和分叉有关的条目；`f2` 是导航回 `b2` 后追加的摘要，所以它不在主链上。
 
-叶子没有单独的持久化字段。`_buildIndex()` 按文件顺序遍历 entry，最后一条就是 `leafId`（`packages/coding-agent/src/core/session-manager.ts:1115-1134`）。因此“在 /tree 里选中一个节点但没有追加任何 entry 就退出”不会保存这次导航；恢复后仍回到文件最后一行。只有追加新的 entry（消息、摘要、标签、usage、模型/thinking 设置等）后，位置才会以新 entry 的形式固定下来。
+叶子没有单独的持久化字段。`_buildIndex()` 按文件顺序遍历 entry，最后一条就是 `leafId`（`packages/coding-agent/src/core/session-manager.ts:1123-1142`）。因此“在 /tree 里选中一个节点但没有追加任何 entry 就退出”不会保存这次导航；恢复后仍回到文件最后一行。只有追加新的 entry（消息、摘要、标签、usage、模型/thinking 设置等）后，位置才会以新 entry 的形式固定下来。
 
 ## 从树到上下文：投影与回溯
 
 ### 索引、导航与标签
 
-`SessionManager` 在内存里维护 `fileEntries`、`byId`、`labelsById`、`labelTimestampsById` 和 `leafId`（`packages/coding-agent/src/core/session-manager.ts:999-1010`）。`_buildIndex()` 重建这些索引，标签按出现顺序覆盖：最后一次 `label` entry 决定目标 entry 的标签，`label: undefined` 表示清除（`packages/coding-agent/src/core/session-manager.ts:1124-1132`）。`getChildren(parentId)` 直接扫描 `byId.values()`，复杂度是 O(n)，没有子节点索引（同文件 `:1441-1449`）。
+`SessionManager` 在内存里维护 `fileEntries`、`byId`、`labelsById`、`labelTimestampsById` 和 `leafId`（`packages/coding-agent/src/core/session-manager.ts:999-1011`）。`_buildIndex()` 重建这些索引，标签按出现顺序覆盖：最后一次 `label` entry 决定目标 entry 的标签，`label: undefined` 表示清除（`packages/coding-agent/src/core/session-manager.ts:1132-1140`）。`getChildren(parentId)` 直接扫描 `byId.values()`，复杂度是 O(n)，没有子节点索引（同文件 `:1441-1449`）。
 
-`getBranch(fromId?)` 从指定 entry 或当前叶子沿 `parentId` 一路向根走，最后反转成根到叶的顺序（`packages/coding-agent/src/core/session-manager.ts:1491-1501`）。所有“当前上下文”的计算都从这条路径开始。`getTree()` 则返回完整的防御性副本，适合 UI 渲染；`getLeafId()`、`getLeafEntry()` 只是读取叶子指针（同文件 `:1426-1436`）。
+`getBranch(fromId?)` 从指定 entry 或当前叶子沿 `parentId` 一路向根走，最后反转成根到叶的顺序（`packages/coding-agent/src/core/session-manager.ts:1508-1518`）。所有“当前上下文”的计算都从这条路径开始。`getTree()` 则返回完整的防御性副本，适合 UI 渲染；`getLeafId()`、`getLeafEntry()` 只是读取叶子指针（同文件 `:1426-1436`）。
 
-标签和 `session_info` 都是 entry，因此也占树节点并可能成为后续 entry 的父节点。`appendLabelChange()` 会校验目标存在，然后追加一条 label entry（`packages/coding-agent/src/core/session-manager.ts:1463-1484`）；`getSessionName()` 反向扫描全部 `fileEntries`，取最后一条 `session_info` 的名字；空名字表示显式清除，不会再向前回退（同文件 `:1340-1351`）。会话名是文件级而不是分支级的：即使最后一条 `session_info` 在另一条分支上，名称仍然生效。
+标签和 `session_info` 都是 entry，因此也占树节点并可能成为后续 entry 的父节点。`appendLabelChange()` 会校验目标存在，然后追加一条 label entry（`packages/coding-agent/src/core/session-manager.ts:1480-1501`）；`getSessionName()` 反向扫描全部 `fileEntries`，取最后一条 `session_info` 的名字；空名字表示显式清除，不会再向前回退（同文件 `:1340-1351`）。会话名是文件级而不是分支级的：即使最后一条 `session_info` 在另一条分支上，名称仍然生效。
 
 ### buildContextEntries：压缩感知的路径
 
@@ -132,7 +132,7 @@ system(a1) ── user(b2) ── assistant(c3) ── toolResult(d4) ── mod
 3. 如果有压缩，结果以该压缩 entry 开头；然后在压缩 entry 之前的历史中，从 `firstKeptEntryId` 对应的 entry 开始，逐个加入非 system entry，直到压缩 entry 前一条。
 4. 压缩 entry 之后的所有 entry 原样加入。
 
-关键点是“压缩条目自己也在路径上”。`firstKeptEntryId` 指向的 entry 可能比压缩条目早很多；只有该 id 在路径上被找到，`foundFirstKept` 才会变真。如果 id 找不到（旧数据、目标不在当前路径、或故意指向自己），保留范围为空，效果等同于 retain-none。`appendCompaction` 在 `firstKeptEntryId` 传 `null` 时把自己的 id 写进去（`packages/coding-agent/src/core/session-manager.ts:1283-1309`），因此“保留零条”不需要特殊分支。
+关键点是“压缩条目自己也在路径上”。`firstKeptEntryId` 指向的 entry 可能比压缩条目早很多；只有该 id 在路径上被找到，`foundFirstKept` 才会变真。如果 id 找不到（旧数据、目标不在当前路径、或故意指向自己），保留范围为空，效果等同于 retain-none。`appendCompaction` 在 `firstKeptEntryId` 传 `null` 时把自己的 id 写进去（`packages/coding-agent/src/core/session-manager.ts:1300-1326`），因此“保留零条”不需要特殊分支。
 
 被保留范围内的 system 消息会被跳过（`packages/coding-agent/src/core/session-manager.ts:506`）。原因是压缩条目已经携带 `systemMessage` 检查点，旧 system 消息里的提示词分区和工具声明会被折叠进检查点；保留范围内的普通消息仍然按原顺序进入上下文。压缩之后的 system 消息不会被跳过，因为它们是在检查点之后对提示词/工具的增量补丁。
 
@@ -154,7 +154,7 @@ for (const entry of contextEntries) {
 
 它返回 `entries`（每个源 entry 和它产生的消息）、扁平的 `messages`、`thinkingLevel` 和 `model`。`getSessionContextSettings()` 遍历的是完整路径而不是压缩后的 `contextEntries`（`packages/coding-agent/src/core/session-manager.ts:418-433`），因此即使模型切换发生在压缩边界之前，恢复时仍能读到最新的 `model_change` 或 assistant 消息里的模型。`buildSessionContext()` 只是把投影拆成 `{ messages, thinkingLevel, model }`（同文件 `:579-586`）。
 
-`context_edit` 由 `appendContextEdit()` 追加（`packages/coding-agent/src/core/session-manager.ts:1382-1420`），约束比普通消息严格：
+`context_edit` 由 `appendContextEdit()` 追加（`packages/coding-agent/src/core/session-manager.ts:1399-1437`），约束比普通消息严格：
 
 - `replacement` 必须是 `null` 或含 `content` 的对象；`null` 表示从模型上下文里省略目标。
 - 目标必须存在，并且位于当前活动分支上（`this.getBranch().some(...)`）。
@@ -163,7 +163,7 @@ for (const entry of contextEntries) {
 
 投影时，`projectContextEntry()` 先调用 `sessionEntryToContextMessages()`，再根据 `replacement` 处理（`packages/coding-agent/src/core/session-manager.ts:522-543`）：`null` 返回空数组；非空时只替换消息的 `content`，保留原消息的 `role`、`provider`、`model`、`usage`、`timestamp` 等元数据。同一个目标被多次编辑时，`edits` Map 的插入顺序决定后写入的 edit 覆盖先写入的 edit（同文件 `:554-557`）。由于 `edits` 只从 `contextEntries` 收集，压缩边界之前且不在保留范围内的 edit 不会参与投影；它的效果要么已经被压缩摘要吸收，要么随被省略的历史一起消失。落在 `firstKeptEntryId` 之后的 edit 仍在保留范围内，会继续生效。反过来，即使 edit 本身位于压缩之后，只要目标 entry 已被压缩掉、不在 `contextEntries` 里，它也不会进入投影。
 
-`context_edit` 也是溢出恢复的实现基础。`_omitRecoveryAttempt()` 会把失败的 assistant 消息及配对的 toolResult 逐个用 `appendContextEdit(targetId, null)` 省略（`packages/coding-agent/src/core/agent-session.ts:1313-1340`），这样原始失败记录还留在文件里，但下一次请求不会再看到不完整的 tool call/tool result 对。
+`context_edit` 也是溢出恢复的实现基础。`_omitRecoveryAttempt()` 会把失败的 assistant 消息及配对的 toolResult 逐个用 `appendContextEdit(targetId, null)` 省略（`packages/coding-agent/src/core/agent-session.ts:1336-1363`），这样原始失败记录还留在文件里，但下一次请求不会再看到不完整的 tool call/tool result 对。
 
 ### entry 到 AgentMessage 的映射
 
@@ -185,7 +185,7 @@ for (const entry of contextEntries) {
 - `compactionSummary` → user 文本，外层加“之前的历史已压缩”的前缀。
 - `system`、`user`、`assistant`、`toolResult` 原样通过。
 
-system 消息不是普通对话。`getCurrentSystemMessage()` 会把所有 system 消息重放成一条：后出现的 `content` 追加，`sections` 按名字覆盖（`null` 删除），`toolsAdded`/`toolsRemoved` 依次增删（`packages/ai/src/utils/transcript.ts:58-96`）。`appendCompaction()` 在写压缩条目时用这个函数生成完整的 `systemMessage`（`packages/coding-agent/src/core/session-manager.ts:1292-1305`），于是被保留范围跳过的旧 system 消息仍然能以检查点的形式活在后续上下文里。
+system 消息不是普通对话。`getCurrentSystemMessage()` 会把所有 system 消息重放成一条：后出现的 `content` 追加，`sections` 按名字覆盖（`null` 删除），`toolsAdded`/`toolsRemoved` 依次增删（`packages/ai/src/utils/transcript.ts:58-96`）。`appendCompaction()` 在写压缩条目时用这个函数生成完整的 `systemMessage`（`packages/coding-agent/src/core/session-manager.ts:1309-1322`），于是被保留范围跳过的旧 system 消息仍然能以检查点的形式活在后续上下文里。
 
 整体链路可以压缩成：
 
@@ -206,7 +206,7 @@ AgentMessage[] ── convertToLlm ──► provider messages
 
 ### 触发条件与阈值
 
-压缩配置有三项：`enabled`、`reserveTokens`、`keepRecentTokens`，默认分别是 `true`、16384、20000（`packages/coding-agent/src/core/compaction/compaction.ts:120-130`；`packages/coding-agent/src/core/settings-defaults.ts:9-14`）。`settings-manager` 支持按 `provider/modelId` 覆盖两个 token 值，解析顺序是模型覆盖 → 普通设置 → 内置默认（`packages/coding-agent/src/core/settings-manager.ts:899-916`）。
+压缩配置有三项：`enabled`、`reserveTokens`、`keepRecentTokens`，默认分别是 `true`、16384、20000（`packages/coding-agent/src/core/compaction/compaction.ts:120-130`；`packages/coding-agent/src/core/settings-defaults.ts:9-14`）。`settings-manager` 支持按 `provider/modelId` 覆盖两个 token 值，解析顺序是模型覆盖 → 普通设置 → 内置默认（`packages/coding-agent/src/core/settings-manager.ts:909-926`）。
 
 阈值判断只有一个不等式：
 
@@ -214,7 +214,7 @@ AgentMessage[] ── convertToLlm ──► provider messages
 contextTokens > contextWindow - reserveTokens
 ```
 
-`shouldCompact()` 在 `settings.enabled` 为假时直接返回 false（`packages/coding-agent/src/core/compaction/compaction.ts:267-270`）。`enabled` 是全局开关：关闭后 `_checkCompaction()` 在入口就返回 false，阈值和溢出自动压缩都不触发，但手动 `AgentSession.compact()` 仍然可用（`packages/coding-agent/src/core/agent-session.ts:3121-3123`）。真正触发的路径有三类，其中两类是自动：
+`shouldCompact()` 在 `settings.enabled` 为假时直接返回 false（`packages/coding-agent/src/core/compaction/compaction.ts:267-270`）。`enabled` 是全局开关：关闭后 `_checkCompaction()` 在入口就返回 false，阈值和溢出自动压缩都不触发，但手动 `AgentSession.compact()` 仍然可用（`packages/coding-agent/src/core/agent-session.ts:3183-3185`）。真正触发的路径有三类，其中两类是自动：
 
 | 路径 | 入口 | 行为 |
 | --- | --- | --- |
@@ -224,9 +224,9 @@ contextTokens > contextWindow - reserveTokens
 
 手动入口不会重试被中断的回合；阈值压缩也不重试已完成的回复；只有溢出路径可能 compact-and-retry。
 
-自动检查发生在三个位置：`_prepareRun()` 在用户提交前检查上一条 assistant（`packages/coding-agent/src/core/agent-session.ts:2011-2016`）；多轮工具执行期间的 `prepareNextTurnWithContext` 在下一个 assistant 响应前检查（同文件 `:970`，由 `_compactBeforeNextAssistantResponse()` 调用 `_runAutoCompaction("threshold", false)`，`:841-850`）；`_handlePostAgentRun()` 在 run 结束后检查（同文件 `:2064-2094`）。`_checkCompaction()` 会跳过 aborted 消息、跳过早于最新压缩的 assistant 消息，并区分“同模型”的溢出，避免换到大上下文模型后仍用小模型的溢出错误触发压缩（`packages/coding-agent/src/core/agent-session.ts:3121-3258`）。
+自动检查发生在三个位置：`_prepareRun()` 在用户提交前检查上一条 assistant（`packages/coding-agent/src/core/agent-session.ts:2047-2052`）；多轮工具执行期间的 `prepareNextTurnWithContext` 在下一个 assistant 响应前检查（同文件 `:970`，由 `_compactBeforeNextAssistantResponse()` 调用 `_runAutoCompaction("threshold", false)`，`:841-850`）；`_handlePostAgentRun()` 在 run 结束后检查（同文件 `:2064-2094`）。`_checkCompaction()` 会跳过 aborted 消息、跳过早于最新压缩的 assistant 消息，并区分“同模型”的溢出，避免换到大上下文模型后仍用小模型的溢出错误触发压缩（`packages/coding-agent/src/core/agent-session.ts:3183-3320`）。
 
-溢出路径有一个额外的“一次尝试”约束：`_overflowRecoveryAttempted` 在每次新 user 消息开始时重置；如果已经尝试过仍溢出，会发出 `compaction_end` 错误并停止，而不是无限压缩（`packages/coding-agent/src/core/agent-session.ts:3186-3216`）。失败尝试会先通过 `_omitRecoveryAttempt()` 从投影里省略，再进入压缩。
+溢出路径有一个额外的“一次尝试”约束：`_overflowRecoveryAttempted` 在每次新 user 消息开始时重置；如果已经尝试过仍溢出，会发出 `compaction_end` 错误并停止，而不是无限压缩（`packages/coding-agent/src/core/agent-session.ts:3248-3278`）。失败尝试会先通过 `_omitRecoveryAttempt()` 从投影里省略，再进入压缩。
 
 ### token 估算：先信 usage，再补尾部
 
@@ -237,7 +237,7 @@ contextTokens > contextWindow - reserveTokens
 - `estimateContextTokens(messages)` 找到最后一条“有效 assistant usage”（跳过 aborted、error 和全零 usage），用它的总量作为锚点，只估算锚点之后的消息（同文件 `:184-224`）。
 - `estimateProjectedContextTokens(projection, branchEntries)` 如果最后一条 usage 所在的 entry 不晚于最新的 `context_edit` 或 `compaction`，就不信任旧 usage，改为从当前 system 消息和全部非 system 消息重新估算（同文件 `:226-262`）。原因是 usage 记录的是编辑/压缩之前的请求规模，不能代表现在的投影。
 
-这解释了为什么压缩后上下文百分比会暂时变成未知：`getContextUsage()` 在存在最新压缩、但压缩之后还没有有效 assistant usage 时返回 `{ tokens: null, percent: null }`（`packages/coding-agent/src/core/agent-session.ts:4417-4460`）。下一条真实响应带回 usage 后，显示才恢复。
+这解释了为什么压缩后上下文百分比会暂时变成未知：`getContextUsage()` 在存在最新压缩、但压缩之后还没有有效 assistant usage 时返回 `{ tokens: null, percent: null }`（`packages/coding-agent/src/core/agent-session.ts:4468-4511`）。下一条真实响应带回 usage 后，显示才恢复。
 
 估算器与真实 usage 的偏差通过两种方式收敛：有 usage 时以 usage 为锚点，只估算新增消息；没有可用 usage 时才全量按字符估算。字符估算被注释明确为“保守、倾向于高估”（`packages/coding-agent/src/core/compaction/compaction.ts:294-297`），而阈值判断在 `contextWindow - reserveTokens` 处触发，默认留出了 16384 token 的余量；它不会事后校正历史 usage，也不会把估算值写回 session，估算只影响触发判断和展示。由于只按字符数计算、不区分语言和 tokenizer，CJK 文本或高 token 密度的内容仍可能让估算偏低。
 
@@ -259,7 +259,7 @@ contextTokens > contextWindow - reserveTokens
 - `messagesToSummarize`：边界起点到 `historyEnd`（分裂时是 `turnStartIndex`，否则是 `firstKeptEntryIndex`）。
 - `turnPrefixMessages`：分裂时从 `turnStartIndex` 到 `firstKeptEntryIndex`，即被切开的这一轮的前半段。
 
-如果两段都为空，返回 `undefined`，手动压缩会报 “Nothing to compact (session too small)”，自动压缩则静默跳过（`packages/coding-agent/src/core/compaction/compaction.ts:903`；`packages/coding-agent/src/core/agent-session.ts:2954-2961`）。如果路径最后一条已经是 compaction，`prepareCompaction()` 直接返回 `undefined`，手动入口报 “Already compacted”（同文件 `:865-867`）。
+如果两段都为空，返回 `undefined`，手动压缩会报 “Nothing to compact (session too small)”，自动压缩则静默跳过（`packages/coding-agent/src/core/compaction/compaction.ts:903`；`packages/coding-agent/src/core/agent-session.ts:3016-3023`）。如果路径最后一条已经是 compaction，`prepareCompaction()` 直接返回 `undefined`，手动入口报 “Already compacted”（同文件 `:865-867`）。
 
 ### 摘要提示词与内容
 
@@ -272,7 +272,7 @@ contextTokens > contextWindow - reserveTokens
 - tool result 只保留前 2000 字符，超出部分标记截断；
 - thinking 被省略。注释给出的理由是 provider 返回的 thinking 往往是摘要，且回放时可能与实际请求不匹配；把它放进摘要请求可能让请求比被摘要的上下文还大（同文件 `:112-120`）。
 
-分裂轮次时，前缀用单独的提示词生成一份“Original Request / Progress So Far / Context Needed to Continue”的检查点，再与历史摘要用 `---` 和 `**Turn Context (split turn):**` 拼接（`packages/coding-agent/src/core/compaction/compaction.ts:931-944`、`:982-1021`）。两部分 usage 用 `combineUsage()` 合并（`packages/coding-agent/src/core/usage-totals.ts:30-54`）。
+分裂轮次时，前缀用单独的提示词生成一份“Original Request / Progress So Far / Context Needed to Continue”的检查点，再与历史摘要用 `---` 和 `**Turn Context (split turn):**` 拼接（`packages/coding-agent/src/core/compaction/compaction.ts:931-944`、`:982-1021`）。两部分 usage 用 `combineUsage()` 合并（`packages/coding-agent/src/core/usage-totals.ts:30-57`）。
 
 摘要调用走 `completeSummarization()`：设置 `cacheRetention: "none"`，避免为一次性摘要写缓存；没有 session id 时生成新的路由 id；用 `retryAssistantCall()` 包住流式调用，让瞬时断流按配置的重试策略重试（`packages/coding-agent/src/core/compaction/compaction.ts:613-640`）。模型和 thinking level 来自当前会话的摘要请求解析；思考型模型只有在 level 非 `off` 时才传 `reasoning`（同文件 `:597-611`）。
 
@@ -280,18 +280,18 @@ contextTokens > contextWindow - reserveTokens
 
 ### 写入与重建
 
-压缩成功后，`AgentSession` 调用 `sessionManager.appendCompaction(...)`（`packages/coding-agent/src/core/agent-session.ts:3021`），后者构造 entry（`packages/coding-agent/src/core/session-manager.ts:1283-1309`）：
+压缩成功后，`AgentSession` 调用 `sessionManager.appendCompaction(...)`（`packages/coding-agent/src/core/agent-session.ts:3083`），后者构造 entry（`packages/coding-agent/src/core/session-manager.ts:1300-1326`）：
 
 - `parentId` 是当前叶子，追加后叶子变成压缩条目；
 - `firstKeptEntryId` 为传入值；传 `null` 时写自己的 id，形成 retain-none；
 - `summary`、`tokensBefore`、`details`、`usage`、`fromHook` 原样保存；
 - 追加前用当前投影的 `getCurrentSystemMessage()` 生成 `systemMessage`，并把时间戳改成压缩 entry 的毫秒时间；没有 system 消息时字段省略。
 
-手动和自动入口在生成摘要前都会发出 `session_before_compact`；扩展可以 cancel，也可以直接提供 `summary`、`firstKeptEntryId`、`tokensBefore`、`usage`、`details`，此时以 `fromHook = true` 写入（`packages/coding-agent/src/core/agent-session.ts:2966-2986`、`:3294-3313`）。
+手动和自动入口在生成摘要前都会发出 `session_before_compact`；扩展可以 cancel，也可以直接提供 `summary`、`firstKeptEntryId`、`tokensBefore`、`usage`、`details`，此时以 `fromHook = true` 写入（`packages/coding-agent/src/core/agent-session.ts:3028-3048`、`:3294-3313`）。
 
-写入后 `_refreshFinalizedContext()` 重新构建投影，并直接替换 `agent.state.messages`（`packages/coding-agent/src/core/agent-session.ts:1003-1009`）。“重建”不是重新读文件，而是同一套 `buildSessionProjection()` 在新 entry 上再跑一遍：压缩条目贡献 `systemMessage + compactionSummary`，保留区按 `firstKeptEntryId` 取回，压缩后的新消息继续追加。旧的原始 entry 仍在文件中，但不再进入投影。
+写入后 `_refreshFinalizedContext()` 重新构建投影，并直接替换 `agent.state.messages`（`packages/coding-agent/src/core/agent-session.ts:1026-1032`）。“重建”不是重新读文件，而是同一套 `buildSessionProjection()` 在新 entry 上再跑一遍：压缩条目贡献 `systemMessage + compactionSummary`，保留区按 `firstKeptEntryId` 取回，压缩后的新消息继续追加。旧的原始 entry 仍在文件中，但不再进入投影。
 
-`estimatedTokensAfter` 是压缩结束后对投影再做一次字符估算（`packages/coding-agent/src/core/agent-session.ts:3024`），只用于事件和结果展示；它不是 provider 的实际 usage。
+`estimatedTokensAfter` 是压缩结束后对投影再做一次字符估算（`packages/coding-agent/src/core/agent-session.ts:3086`），只用于事件和结果展示；它不是 provider 的实际 usage。
 
 ```text
 prepareCompaction(path, settings)
@@ -328,7 +328,7 @@ buildSessionProjection() → agent.state.messages
 - 流式调用本身失败：`retryAssistantCall()` 按 `settings.retry` 重试；确定性错误和 abort 立即返回（`packages/coding-agent/src/core/compaction/compaction.ts:613-640`）。
 - 响应 `stopReason === "error"`：抛出 `Summarization failed: ...`；`stopReason === "length"`：抛出“生成撞到 token 上限、摘要不完整”，不把半截摘要写进 session（同文件 `:583-595`）。
 - 响应里出现 `toolCall`：抛出“摘要尝试调用工具”，同样不写入（同文件 `:744-750`）。
-- 手动压缩失败：`compact()` 捕获后发出 `compaction_end`（`result: undefined`，带 `errorMessage`），再抛给调用方；在 `appendCompaction()` 之前失败不会追加 compaction entry（`packages/coding-agent/src/core/agent-session.ts:3059-3079`）。扩展取消也走同一路径，`aborted` 为真。
+- 手动压缩失败：`compact()` 捕获后发出 `compaction_end`（`result: undefined`，带 `errorMessage`），再抛给调用方；在 `appendCompaction()` 之前失败不会追加 compaction entry（`packages/coding-agent/src/core/agent-session.ts:3121-3141`）。扩展取消也走同一路径，`aborted` 为真。
 - 自动压缩失败：`_runAutoCompaction()` 捕获后发出 `compaction_end` 和 `session_compact_failed`，返回 false；在 append 之前失败时不追加摘要 entry，进程继续按原上下文处理后续请求（同文件 `:3382-3407`）。
 - 溢出恢复失败：如果已经用过一次 `_overflowRecoveryAttempted`，会给出“Context overflow recovery failed after one compact-and-retry attempt”并停止自动恢复（同文件 `:3189-3203`）。
 
@@ -338,35 +338,35 @@ buildSessionProjection() → agent.state.messages
 
 ### /tree 导航与 branch summary
 
-分支摘要由 `/tree` 导航触发。用户选中一个目标节点后，交互层询问 “No summary / Summarize / Summarize with custom prompt”，选择结果传给 `AgentSession.navigateTree(targetId, { summarize, customInstructions })`（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:5856-5915`）。设置 `branchSummary.skipPrompt` 可以跳过这次询问；跳过时按“不摘要”处理（默认仍会询问）。
+分支摘要由 `/tree` 导航触发。用户选中一个目标节点后，交互层询问 “No summary / Summarize / Summarize with custom prompt”，选择结果传给 `AgentSession.navigateTree(targetId, { summarize, customInstructions })`（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:5931-5990`）。设置 `branchSummary.skipPrompt` 可以跳过这次询问；跳过时按“不摘要”处理（默认仍会询问）。
 
-`navigateTree()` 先校验当前没有流式响应、没有压缩或另一次树导航在进行（`packages/coding-agent/src/core/agent-session.ts:4139-4150`）。然后调用 `collectEntriesForBranchSummary()`（同文件 `:4170-4175`；实现见 `packages/coding-agent/src/core/compaction/branch-summarization.ts:115-153`）：
+`navigateTree()` 先校验当前没有流式响应、没有压缩或另一次树导航在进行（`packages/coding-agent/src/core/agent-session.ts:4205-4216`）。然后调用 `collectEntriesForBranchSummary()`（同文件 `:4170-4175`；实现见 `packages/coding-agent/src/core/compaction/branch-summarization.ts:115-154`）：
 
 1. 取旧叶子到根的路径集合，再取目标到根的路径；
 2. 从目标路径尾部向前找最深公共祖先；
 3. 从旧叶子沿 `parentId` 收集到公共祖先之前（不含祖先），反转成时间顺序。
 
-因此摘要范围只包含“被放弃的那段分叉”，不会重复摘要两条路径共享的历史。`getMessageFromEntry()` 把要摘要的 entry 转成消息（`packages/coding-agent/src/core/compaction/branch-summarization.ts:163-188`）：
+因此摘要范围只包含“被放弃的那段分叉”，不会重复摘要两条路径共享的历史。`getMessageFromEntry()` 把要摘要的 entry 转成消息（`packages/coding-agent/src/core/compaction/branch-summarization.ts:164-189`）：
 
 - `message` 保留原消息，但 **toolResult 被跳过**；tool call 已经在 assistant 消息里，摘要不需要重复输出结果。
 - `custom_message` 按 custom 消息处理。
 - `branch_summary` 和 `compaction` 分别转成对应的摘要消息；嵌套摘要因此可以作为“重要上下文”被再次纳入。
 - model/thinking/usage/custom/label/session_info 返回 `undefined`。
 
-`prepareBranchEntries()` 从最新 entry 向旧累计消息，直到 `contextWindow - reserveTokens` 的预算（默认 reserve 16384；`packages/coding-agent/src/core/compaction/branch-summarization.ts:320-330`）。预算之外还有两个特殊规则（同文件 `:203-261`）：
+`prepareBranchEntries()` 从最新 entry 向旧累计消息，直到 `contextWindow - reserveTokens` 的预算（默认 reserve 16384；`packages/coding-agent/src/core/compaction/branch-summarization.ts:321-331`）。预算之外还有两个特殊规则（同文件 `:203-261`）：
 
 - 先对全部 entry 做一遍文件操作提取，包括嵌套的 pi 生成 branch summary 的 `details`；即使某条摘要不在预算内，文件列表也不会丢。
 - 如果一条 compaction/branch summary 自己放不进预算，但当前累计量还不到预算的 90%，仍然把它放进去再停止；摘要被视为不能轻易丢弃的上下文。
 
-触发摘要时，`generateBranchSummary()` 用同一套 `SUMMARIZATION_SYSTEM_PROMPT` 和 `serializeConversation()`，但提示词是分支专用的 Goal/Constraints/Progress/Key Decisions/Next Steps 结构（`packages/coding-agent/src/core/compaction/branch-summarization.ts:267-299`、`:336-369`）。生成的文本前面会加一段固定 preamble：“用户先探索了另一个分支，然后回到这里”，末尾再追加文件列表（同文件 `:383-390`）。`usage`、`readFiles`、`modifiedFiles` 一起返回。
+触发摘要时，`generateBranchSummary()` 用同一套 `SUMMARIZATION_SYSTEM_PROMPT` 和 `serializeConversation()`，但提示词是分支专用的 Goal/Constraints/Progress/Key Decisions/Next Steps 结构（`packages/coding-agent/src/core/compaction/branch-summarization.ts:268-300`、`:336-369`）。生成的文本前面会加一段固定 preamble：“用户先探索了另一个分支，然后回到这里”，末尾再追加文件列表（同文件 `:383-390`）。`usage`、`readFiles`、`modifiedFiles` 一起返回。
 
-摘要写回的位置是“导航目标”，不是旧分支。`navigateTree()` 根据目标类型决定新叶子（`packages/coding-agent/src/core/agent-session.ts:4264-4279`）：
+摘要写回的位置是“导航目标”，不是旧分支。`navigateTree()` 根据目标类型决定新叶子（`packages/coding-agent/src/core/agent-session.ts:4331-4331`）：
 
 - 目标是 user 消息：新叶子设为它的父节点，消息文本放回编辑器；用户修改后提交才会形成新分支。
 - 目标是 `custom_message`：同样回到父节点并把内容放回编辑器。
 - 其他类型：新叶子就是目标本身。
 
-如果有摘要，调用 `branchWithSummary(newLeafId, summary, details, fromHook, usage)`，把 `branch_summary` 追加为目标的子节点（`packages/coding-agent/src/core/agent-session.ts:4282-4292`；`packages/coding-agent/src/core/session-manager.ts:1622-1647`）。`fromId` 记录旧叶子；`parentId` 是分叉点。摘要 entry 本身会成为新的叶子，后续消息从它继续。如果摘要生成被 abort，`navigateTree()` 返回 `{ cancelled: true, aborted: true }`；如果生成报错，会在移动叶子之前抛出，原路径保持不变（`packages/coding-agent/src/core/agent-session.ts:4246-4253`）。如果用户选择“不摘要”，`navigateTree()` 只移动叶子（`branch()` 或 `resetLeaf()`），不会追加 entry；这次导航的位置在退出后不会持久化，除非之后又提交了消息、标签或其他 entry。
+如果有摘要，调用 `branchWithSummary(newLeafId, summary, details, fromHook, usage)`，把 `branch_summary` 追加为目标的子节点（`packages/coding-agent/src/core/agent-session.ts:4333-4343`；`packages/coding-agent/src/core/session-manager.ts:1639-1664`）。`fromId` 记录旧叶子；`parentId` 是分叉点。摘要 entry 本身会成为新的叶子，后续消息从它继续。如果摘要生成被 abort，`navigateTree()` 返回 `{ cancelled: true, aborted: true }`；如果生成报错，会在移动叶子之前抛出，原路径保持不变（`packages/coding-agent/src/core/agent-session.ts:4314-4321`）。如果用户选择“不摘要”，`navigateTree()` 只移动叶子（`branch()` 或 `resetLeaf()`），不会追加 entry；这次导航的位置在退出后不会持久化，除非之后又提交了消息、标签或其他 entry。
 
 ```text
 旧路径：root ── A ── B ── C ── D（旧叶）
@@ -398,7 +398,7 @@ branch_summary(parentId = B, fromId = D, summary = ...)
 
 ### 恢复、继续与 fork
 
-会话恢复的入口在 CLI 层（`packages/coding-agent/src/main.ts:399-480`）：
+会话恢复的入口在 CLI 层（`packages/coding-agent/src/main.ts:400-481`）：
 
 | 入口 | 选中的文件 | 行为 |
 | --- | --- | --- |
@@ -411,9 +411,9 @@ branch_summary(parentId = B, fromId = D, summary = ...)
 
 `continueRecent()` 的“最近”由 `findMostRecentSession()` 决定：列出 `.jsonl`，按文件 mtime 降序，逐个读取 header；如果传了 cwd，则只接受 header cwd 与目标 cwd 相同的文件（`packages/coding-agent/src/core/session-manager.ts:754-773`、`:1815-1823`）。默认 session 目录已经按 cwd 编码，所以只有使用自定义目录时才需要额外过滤 cwd（同文件 `:1817-1818`）。读取 header 失败的文件会被跳过；目录访问或 `stat` 异常整体返回 `null`，不会让选择器崩溃（同文件 `:734-773`）。
 
-`SessionManager.open()` 先用有界 header 扫描（最多 1 MiB）读取 cwd；header 过大时退回完整加载；cwd 缺失或为空时，最终由 `resolvePath` 解析到当前进程 cwd（`packages/coding-agent/src/core/session-manager.ts:1788-1808`）。如果文件为空，会把它当作新 session 写入 header；如果文件非空但不以合法 header 开头，直接抛错，不修改文件（同文件 `:1041-1067`）。
+`SessionManager.open()` 先用有界 header 扫描（最多 1 MiB）读取 cwd；header 过大时退回完整加载；cwd 缺失或为空时，最终由 `resolvePath` 解析到当前进程 cwd（`packages/coding-agent/src/core/session-manager.ts:1805-1823`）。如果文件为空，会把它当作新 session 写入 header；如果文件非空但不以合法 header 开头，直接抛错，不修改文件（同文件 `:1041-1067`）。
 
-选择器的数据来自 `SessionManager.list()` 和 `listAll()`（`packages/coding-agent/src/core/session-manager.ts:1927-2039`）。`buildSessionInfo()` 逐行扫描，提取 header、最后一条 `session_info` 的名字、消息数量、第一条 user 文本和所有 user/assistant 文本的拼接（同文件 `:804-894`）。`modified` 优先取最新 user/assistant 消息的内层时间戳，其次 header 时间，最后文件 mtime（同文件 `:870-876`）。选择器展示 `name ?? firstMessage`、消息数和修改时间（`packages/coding-agent/src/modes/interactive/components/session-selector.ts:473-480`）；搜索使用 `allMessagesText`。
+选择器的数据来自 `SessionManager.list()` 和 `listAll()`（`packages/coding-agent/src/core/session-manager.ts:1942-2054`）。`buildSessionInfo()` 逐行扫描，提取 header、最后一条 `session_info` 的名字、消息数量、第一条 user 文本和所有 user/assistant 文本的拼接（同文件 `:804-894`）。`modified` 优先取最新 user/assistant 消息的内层时间戳，其次 header 时间，最后文件 mtime（同文件 `:870-876`）。选择器展示 `name ?? firstMessage`、消息数和修改时间（`packages/coding-agent/src/modes/interactive/components/session-selector.ts:473-480`）；搜索使用 `allMessagesText`。
 
 恢复时模型和 thinking 的还原发生在 `createAgentSession()`（`packages/coding-agent/src/core/sdk.ts:210-266`）：
 
@@ -427,51 +427,51 @@ branch_summary(parentId = B, fromId = D, summary = ...)
 
 ### cwd 缺失
 
-session header 里的 cwd 可能已经被删除或移动。`getMissingSessionCwdIssue()` 只在“session 文件存在、cwd 非空、且 `existsSync(cwd)` 为假”时报告问题（`packages/coding-agent/src/core/session-cwd.ts:14-33`）。交互模式下，CLI 提供三个选项（同文件 `:48-56`；`packages/coding-agent/src/main.ts:743-760`）：
+session header 里的 cwd 可能已经被删除或移动。`getMissingSessionCwdIssue()` 只在“session 文件存在、cwd 非空、且 `existsSync(cwd)` 为假”时报告问题（`packages/coding-agent/src/core/session-cwd.ts:14-33`）。交互模式下，CLI 提供三个选项（同文件 `:48-56`；`packages/coding-agent/src/main.ts:752-769`）：
 
 - **Continue in \<fallbackCwd\>**：用当前 cwd 作为 `cwdOverride` 打开原文件，只影响本次运行；header 不改写，所以下次还会再问。
 - **Fork into \<fallbackCwd\>**：用 `SessionManager.forkFrom()` 在当前目录创建新 session（新 id），原文件保留。
 - **Cancel**：退出。
 
-非交互模式打印 `MissingSessionCwdError` 并以非零码退出；`switchSession()` 和 `importFromJsonl()` 会在打开后用 `assertSessionCwdExists()` 阻断（`packages/coding-agent/src/core/agent-session-runtime.ts:230`、`:410`；`packages/coding-agent/src/core/session-cwd.ts:68-73`）。空 cwd 的旧 session 不会被这个检查拦截；`SessionManager.open()` 会把它解析到当前进程 cwd。
+非交互模式打印 `MissingSessionCwdError` 并以非零码退出；`switchSession()` 和 `importFromJsonl()` 会在打开后用 `assertSessionCwdExists()` 阻断（`packages/coding-agent/src/core/agent-session-runtime.ts:234`、`:410`；`packages/coding-agent/src/core/session-cwd.ts:68-73`）。空 cwd 的旧 session 不会被这个检查拦截；`SessionManager.open()` 会把它解析到当前进程 cwd。
 
 ### fork 的两种含义
 
-`SessionManager.forkFrom()` 是“把另一个项目的 session 复制到当前项目”：读取源文件全部 entry，写一个新 header（新 id、目标 cwd、`parentSession` 指向源文件），然后把源 entry 原样复制到新文件（`packages/coding-agent/src/core/session-manager.ts:1837-1893`）。它保留源文件里的所有分支和 id。
+`SessionManager.forkFrom()` 是“把另一个项目的 session 复制到当前项目”：读取源文件全部 entry，写一个新 header（新 id、目标 cwd、`parentSession` 指向源文件），然后把源 entry 原样复制到新文件（`packages/coding-agent/src/core/session-manager.ts:1852-1908`）。它保留源文件里的所有分支和 id。
 
-`createBranchedSession(leafId)` 是“从当前 session 中抽取一条路径”：取 `getBranch(leafId)`，去掉 label entry 并重新串接 `parentId`，把路径上的 compaction 的 `firstKeptEntryId` 重新映射到可能被 label 替换后的目标，最后新建 header 和文件（`packages/coding-agent/src/core/session-manager.ts:1654-1770`）。TUI 的 `/fork` 和 `/clone` 走的是这条路径；`/clone` 取当前叶子，`/fork` 取用户选择的 user 消息的父节点。它只保留目标路径，不保留其他分支。
+`createBranchedSession(leafId)` 是“从当前 session 中抽取一条路径”：取 `getBranch(leafId)`，去掉 label entry 并重新串接 `parentId`，把路径上的 compaction 的 `firstKeptEntryId` 重新映射到可能被 label 替换后的目标，最后新建 header 和文件（`packages/coding-agent/src/core/session-manager.ts:1671-1787`）。TUI 的 `/fork` 和 `/clone` 走的是这条路径；`/clone` 取当前叶子，`/fork` 取用户选择的 user 消息的父节点。它只保留目标路径，不保留其他分支。
 
 ## 导出、迁移与失败模式
 
 ### HTML 导出与 JSONL 导出
 
-`/export` 根据扩展名分流：`.jsonl` 调 `exportToJsonl()`，否则调 `exportToHtml()`（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:6778-6795`）。
+`/export` 根据扩展名分流：`.jsonl` 调 `exportToJsonl()`，否则调 `exportToHtml()`（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:6875-6892`）。
 
-通过 `AgentSession` 的 HTML 导出（`packages/coding-agent/src/core/export-html/index.ts:238-284`）把整个 session 的数据嵌入 HTML：
+通过 `AgentSession` 的 HTML 导出（`packages/coding-agent/src/core/export-html/index.ts:241-287`）把整个 session 的数据嵌入 HTML：
 
 - `header`、`entries`（全部 entry，不只是当前分支）、`leafId`、当前 `systemPrompt`、当前工具声明，以及可选的 `renderedTools`（同文件 `:130-138`、`:265-272`）。
 - 数据先 `JSON.stringify`，再 Base64 编码，放进模板的 `<script id="session-data">`，避免转义问题（同文件 `:160-176`）。
 - 模板 JS 解析后按 `parentId` 重建树；URL 参数 `leafId` 可以深链到某个叶子，默认使用导出时的叶子（`packages/coding-agent/src/core/export-html/template.js:15-29`、`:73-95`）。
 - 图片以 `data:<mimeType>;base64,<data>` 内嵌（同文件 `:1019-1026`、`:1319-1345`）；文本、tool call、tool result、compaction、branch summary 由模板渲染。
-- 自定义工具优先用扩展的 TUI renderer 渲染成 HTML：`createToolHtmlRenderer()` 调 `renderCall`/`renderResult`，把 ANSI 输出转成 HTML（`packages/coding-agent/src/core/export-html/index.ts:185-231`；`packages/coding-agent/src/core/export-html/tool-renderer.ts:57-175`）。`bash`、`read`、`write`、`edit`、`ls` 由模板直接渲染，其余工具尝试自定义 renderer（同文件 `:179-232`）。
+- 自定义工具优先用扩展的 TUI renderer 渲染成 HTML：`createToolHtmlRenderer()` 调 `renderCall`/`renderResult`，把 ANSI 输出转成 HTML（`packages/coding-agent/src/core/export-html/index.ts:188-234`；`packages/coding-agent/src/core/export-html/tool-renderer.ts:57-175`）。`bash`、`read`、`write`、`edit`、`ls` 由模板直接渲染，其余工具尝试自定义 renderer（同文件 `:179-232`）。
 
-独立文件导出 `exportFromFile()` 不传 `AgentState`，因此没有当前的 `systemPrompt`/`tools` 字段（`packages/coding-agent/src/core/export-html/index.ts:290-318`）。
+独立文件导出 `exportFromFile()` 不传 `AgentState`，因此没有当前的 `systemPrompt`/`tools` 字段（`packages/coding-agent/src/core/export-html/index.ts:293-321`）。
 
 JSONL 导出（`packages/coding-agent/src/core/session-export.ts:8-45`）只序列化当前分支：新 header 使用当前 session id、当前 cwd、当前时间和当前版本，然后按 `getBranch()` 顺序把每条 entry 的 `parentId` 重写成前一条的 id，形成单链；可选的 `createTrailingEntries(parentId, timestamp)` 会在末尾追加导出专用 entry。它不会带上其他分支，也不会复制源文件的 `parentSession`。
 
-`/share` 走另一条链路（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:6877-6885`；`packages/coding-agent/src/modes/interactive/session-share.ts:28-104`）：先用 `exportSessionToJsonl()` 导出当前分支，并追加一条 `custom` entry（`customType: "pi.share"`），其 `data` 含当前 system prompt 和工具 schema；然后优先上传到 Radius（`visibility=organization`）。只有 Radius 没有可用 provider/token（`tryShareViaRadius()` 返回 false）且目标为 `auto` 时，才回退到 `gh gist create --public=false` 创建私有 gist；目标配置为 `gist` 时直接走 gist。上传失败不会回退，而是直接报错（同文件 `:56-104`、`:117-219`）。
+`/share` 走另一条链路（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:6974-6982`；`packages/coding-agent/src/modes/interactive/session-share.ts:28-104`）：先用 `exportSessionToJsonl()` 导出当前分支，并追加一条 `custom` entry（`customType: "pi.share"`），其 `data` 含当前 system prompt 和工具 schema；然后优先上传到 Radius（`visibility=organization`）。只有 Radius 没有可用 provider/token（`tryShareViaRadius()` 返回 false）且目标为 `auto` 时，才回退到 `gh gist create --public=false` 创建私有 gist；目标配置为 `gist` 时直接走 gist。上传失败不会回退，而是直接报错（同文件 `:56-104`、`:117-219`）。
 
 敏感信息边界只从实现角度看：这些导出没有独立的脱敏步骤。HTML/JSONL 包含原始消息、工具输出、图片、文件路径、system prompt、工具声明；`/share` 的 JSONL 还包含 `pi.share` 里的当前提示词和 schema；`compaction`/`branch_summary` 的 `summary` 和 `details` 也在其中。API key 不写在 session entry 里（认证在单独的 auth 存储），但 transcript 本身可能包含用户或工具打印出的秘密。分享前需要按普通“发送完整对话”来处理。
 
 ### 迁移策略
 
-迁移在加载时自动发生（`packages/coding-agent/src/core/session-manager.ts:1097-1113`）：
+迁移在加载时自动发生（`packages/coding-agent/src/core/session-manager.ts:1105-1121`）：
 
 - v1 → v2：按文件顺序补 `id`/`parentId`，把 compaction 的 `firstKeptEntryIndex` 转成 `firstKeptEntryId`（同文件 `:286-313`）。
 - v2 → v3：把 message 里的 `hookMessage` 角色改名为 `custom`（同文件 `:315-331`）。
 - 迁移后 `migrateToCurrentVersion()` 返回 true，`_loadEntries()` 调 `_rewriteFile()` 把整个文件重写为当前版本（同文件 `:337-347`、`:1104-1106`）。
 
-兼容取舍很明确：迁移是单向的，旧版本 pi 不保证能读新文件；`fromHook` 字段保留下来用于区分 pi 生成与扩展生成的摘要，默认压缩和分支摘要只在它为假时继承文件列表（`packages/coding-agent/src/core/compaction/compaction.ts:67-79`、`packages/coding-agent/src/core/compaction/branch-summarization.ts:208-224`）。`compaction.systemMessage` 在旧 entry 上可能缺失，`sessionEntryToContextMessages()` 用条件分支兼容（`packages/coding-agent/src/core/session-manager.ts:461-464`）。解析器对坏行采取“跳过”而不是“报错”：`parseSessionEntries()` 和 `loadEntriesFromFile()` 都忽略无法 `JSON.parse` 的行（同文件 `:355-370`、`:619-627`）。这提高了可恢复性，但也意味着损坏可能被静默接受。`migrateSessionEntries()` 是导出的测试入口，内部仍调用 `migrateToCurrentVersion()`（同文件 `:350-352`）。
+兼容取舍很明确：迁移是单向的，旧版本 pi 不保证能读新文件；`fromHook` 字段保留下来用于区分 pi 生成与扩展生成的摘要，默认压缩和分支摘要只在它为假时继承文件列表（`packages/coding-agent/src/core/compaction/compaction.ts:67-79`、`packages/coding-agent/src/core/compaction/branch-summarization.ts:209-225`）。`compaction.systemMessage` 在旧 entry 上可能缺失，`sessionEntryToContextMessages()` 用条件分支兼容（`packages/coding-agent/src/core/session-manager.ts:461-464`）。解析器对坏行采取“跳过”而不是“报错”：`parseSessionEntries()` 和 `loadEntriesFromFile()` 都忽略无法 `JSON.parse` 的行（同文件 `:355-370`、`:619-627`）。这提高了可恢复性，但也意味着损坏可能被静默接受。`migrateSessionEntries()` 是导出的测试入口，内部仍调用 `migrateToCurrentVersion()`（同文件 `:350-352`）。
 
 ### 崩溃时可能的状态
 
@@ -486,7 +486,7 @@ JSONL 导出（`packages/coding-agent/src/core/session-export.ts:8-45`）只序�
 | 迁移 `_rewriteFile()` 中 | 文件被 `w` 截断后只写回一部分 | 可能丢失 header/大量 entry；没有临时文件 + rename 的原子替换 |
 | 写入抛错 | `_appendEntry()` 回滚内存中的 entry 和叶子，但已写出的半行不会被截断 | 下一次追加可能与半行拼在同一行，重载时整行被跳过 |
 
-并发方面，session 文件没有锁。两个 pi 进程在同一项目正常启动时会得到不同时间戳/UUID 的文件，互不干扰；但如果两个进程打开同一个 `.jsonl`，它们各自维护自己的 `leafId` 并各自追加，文件会变成一棵带有两个分支的树，两个进程的“当前叶子”都不再准确。更危险的是迁移的 `_rewriteFile()` 与另一个进程对同一文件的追加重叠：前者用 `w` 截断并重写，可能抹掉另一个进程刚追加的 entry；后者随后再追加时，双方的内存索引和文件内容已经不一致。`createBranchedSession()` 也会重写文件，但它写入的是新 id 的新文件，正常不与旧进程共享。源码里的 `openSync(..., "wx")` 只防止首次创建时覆盖已有文件（`packages/coding-agent/src/core/session-manager.ts:1189`、`:1880`），不是运行时锁。
+并发方面，session 文件没有锁。两个 pi 进程在同一项目正常启动时会得到不同时间戳/UUID 的文件，互不干扰；但如果两个进程打开同一个 `.jsonl`，它们各自维护自己的 `leafId` 并各自追加，文件会变成一棵带有两个分支的树，两个进程的“当前叶子”都不再准确。更危险的是迁移的 `_rewriteFile()` 与另一个进程对同一文件的追加重叠：前者用 `w` 截断并重写，可能抹掉另一个进程刚追加的 entry；后者随后再追加时，双方的内存索引和文件内容已经不一致。`createBranchedSession()` 也会重写文件，但它写入的是新 id 的新文件，正常不与旧进程共享。源码里的 `openSync(..., "wx")` 只防止首次创建时覆盖已有文件（`packages/coding-agent/src/core/session-manager.ts:1206`、`:1880`），不是运行时锁。
 
 ## 设计权衡
 

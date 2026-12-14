@@ -1,6 +1,6 @@
 # 内置工具体系与提示词组装
 
-> 分析基线：pi 1.6.1，git commit `ef17a41ad`。  
+> 分析基线：pi 1.9.1 · commit 7cf495dd7。  
 > 范围：`packages/coding-agent/src/core`，以及相邻的 `packages/agent`、`packages/ai`；行号以该提交为准。
 
 coding-agent 的工具层不负责“决定模型能做什么”，它只负责把定义、参数、执行和展示拼成一条可替换的流水线。真正决定模型看到什么的，是 transcript 里的 system message：工具声明是其中的增量，系统提示词是分段文本。本文沿着 `ToolDefinition → AgentTool → 工具实现 → 截断/并发 → system prompt → renderer` 这条链拆解它的实现。
@@ -18,7 +18,7 @@ coding-agent 的工具层不负责“决定模型能做什么”，它只负责�
 
 ### 两层定义的分工
 
-`ToolDefinition` 定义在 `packages/coding-agent/src/core/extensions/types.ts:605`。它面向“注册工具的人”：既有模型需要的 `name`、`description`、`parameters`，也有 UI 需要的 `label`、`renderCall`、`renderResult`，还有系统提示词需要的 `promptSnippet`、`promptGuidelines`，以及装载策略需要的 `exposure`、`defaultActive`、`prepareLoadout`。
+`ToolDefinition` 定义在 `packages/coding-agent/src/core/extensions/types.ts:610`。它面向“注册工具的人”：既有模型需要的 `name`、`description`、`parameters`，也有 UI 需要的 `label`、`renderCall`、`renderResult`，还有系统提示词需要的 `promptSnippet`、`promptGuidelines`，以及装载策略需要的 `exposure`、`defaultActive`、`prepareLoadout`。
 
 运行时使用的是 `AgentTool`（`packages/agent/src/types.ts:478`）。它只保留 agent loop 需要的字段：`name`、`label`、`description`、`parameters`、`outputSchema`、`prepareArguments`、`executionMode` 和 `execute`。它没有 `promptSnippet`，没有 renderer，也没有 `ExtensionToolContext` 参数。
 
@@ -33,7 +33,7 @@ coding-agent 的工具层不负责“决定模型能做什么”，它只负责�
 | 装载 | `exposure`/`defaultActive`/`prepareLoadout` | `executionMode`/`replay` |
 | 结构化结果 | `outputSchema` + `AgentToolResult` | 同左 |
 
-`ToolDefinition.execute` 的第五个参数是 `ExtensionToolContext`（`packages/coding-agent/src/core/extensions/types.ts:676`）。它比普通扩展上下文多出 `tools` 和 `executeTool()`，后者让工具可以在运行中调用别的工具；调用会走同一套参数校验、hook 和事件，并把结果记录到调用者的结果的 `nestedCalls` 上。
+`ToolDefinition.execute` 的第五个参数是 `ExtensionToolContext`（`packages/coding-agent/src/core/extensions/types.ts:681`）。它比普通扩展上下文多出 `tools` 和 `executeTool()`，后者让工具可以在运行中调用别的工具；调用会走同一套参数校验、hook 和事件，并把结果记录到调用者的结果的 `nestedCalls` 上。
 
 ### 桥接：wrapper 如何补齐差异
 
@@ -114,22 +114,22 @@ agent loop
 工具选择有三层：
 
 1. **注册层。** 所有内置定义都在 `_baseToolDefinitions` 中；扩展还可以注册同名工具覆盖内置工具。
-2. **激活层。** `_applyToolLoadout()` 把请求的名字解析成注册表中的工具，排除 `hidden` exposure，并保持已有顺序、把新工具追加到末尾（`packages/coding-agent/src/core/agent-session.ts:1671`）。`--tools` 的普通名字替换默认集合，`+name`/`-name` 则在默认集合上增删（`packages/coding-agent/src/core/sdk.ts:286`）。
+2. **激活层。** `_applyToolLoadout()` 把请求的名字解析成注册表中的工具，排除 `hidden` exposure，并保持已有顺序、把新工具追加到末尾（`packages/coding-agent/src/core/agent-session.ts:1704`）。`--tools` 的普通名字替换默认集合，`+name`/`-name` 则在默认集合上增删（`packages/coding-agent/src/core/sdk.ts:286`）。
 3. **声明层。** `agent.state.tools` 是模型可调用的集合，但 transcript 里的 `toolsAdded`/`toolsRemoved` 才是模型实际看到的声明；agent loop 在每次请求前把差异写成 system message（`packages/agent/src/agent-loop.ts:342`）。
 
-`exposure` 决定工具“如何被模型触达”（`packages/coding-agent/src/core/extensions/types.ts:542`）：
+`exposure` 决定工具“如何被模型触达”（`packages/coding-agent/src/core/extensions/types.ts:547`）：
 
 - `direct`：激活时声明给模型，可直接调用。内置工具默认都是这一档。
 - `model-only`：声明给模型，但不可被其他工具调用。
 - `codemode`/`deferred`：不激活也可被 `ctx.executeTool()` 调用；后者还会被 `tool_search` 检索。
 - `hidden`：注册但不可达，激活无效。
 
-`prepareLoadout` 是声明层的“派生视图”（`packages/coding-agent/src/core/extensions/types.ts:664`）。它在 loadout 应用时收到 `ToolLoadout`，可以返回两样东西：
+`prepareLoadout` 是声明层的“派生视图”（`packages/coding-agent/src/core/extensions/types.ts:669`）。它在 loadout 应用时收到 `ToolLoadout`，可以返回两样东西：
 
 - `descriptions`：替换已声明工具的模型描述。
 - `hiddenDeclarations`：仍然保持 active、仍然可调用，但从请求声明和系统提示词的工具列表中隐藏。
 
-session 在 `_applyToolLoadout()` 中调用所有 hook，失败会被上报为 `prepare_loadout` 错误，不会中断工具加载（`packages/coding-agent/src/core/agent-session.ts:1696`）。隐藏声明不会从 `agent.state.tools` 里删掉（`packages/coding-agent/src/core/agent-session.ts:1716`），而是在投影 transcript 时从 `toolsAdded`/`toolsRemoved` 中过滤（`packages/coding-agent/src/core/agent-session.ts:1865`）；系统提示词侧则用 `hiddenTools` 从 `declaredTools` 中排除（`packages/coding-agent/src/core/system-prompt.ts:150`）。codemode 的 `mode: "only"` 就是靠这套机制只留下一个编排工具，而把直接工具藏到脚本 API 后面。`hiddenTools` 本身不是设置项，而是 `_preparePromptAndToolLoadout()` 每次从 `_hiddenDeclarations` 复制的临时参数（`packages/coding-agent/src/core/agent-session.ts:1842`）；它只影响提示词构造，不改变激活集合。
+session 在 `_applyToolLoadout()` 中调用所有 hook，失败会被上报为 `prepare_loadout` 错误，不会中断工具加载（`packages/coding-agent/src/core/agent-session.ts:1729`）。隐藏声明不会从 `agent.state.tools` 里删掉（`packages/coding-agent/src/core/agent-session.ts:1749`），而是在投影 transcript 时从 `toolsAdded`/`toolsRemoved` 中过滤（`packages/coding-agent/src/core/agent-session.ts:1901`）；系统提示词侧则用 `hiddenTools` 从 `declaredTools` 中排除（`packages/coding-agent/src/core/system-prompt.ts:169`）。codemode 的 `mode: "only"` 就是靠这套机制只留下一个编排工具，而把直接工具藏到脚本 API 后面。`hiddenTools` 本身不是设置项，而是 `_preparePromptAndToolLoadout()` 每次从 `_hiddenDeclarations` 复制的临时参数（`packages/coding-agent/src/core/agent-session.ts:1876`）；它只影响提示词构造，不改变激活集合。
 
 ## 每个工具的实现与边界
 
@@ -159,23 +159,23 @@ session 在 `_applyToolLoadout()` 中调用所有 hook，失败会被上报为 `
 
 ### bash：把进程树和尾部输出交给 shell
 
-`bash` 的模型参数只有 `command` 和可选的 `timeout`（`packages/coding-agent/src/core/tools/bash.ts:39`）。没有默认超时；`timeout` 必须有限且大于 0，上限是 `2_147_483_647` 毫秒（约 24.8 天，`packages/coding-agent/src/core/tools/bash.ts:21`）。超时或中止时不是只杀 shell，而是杀整个进程组：
+`bash` 的模型参数只有 `command` 和可选的 `timeout`（`packages/coding-agent/src/core/tools/bash.ts:40`）。没有默认超时；`timeout` 必须有限且大于 0，上限是 `2_147_483_647` 毫秒（约 24.8 天，`packages/coding-agent/src/core/tools/bash.ts:22`）。超时或中止时不是只杀 shell，而是杀整个进程组：
 
-- 非 Windows 用 `detached: true` 启动，`killProcessTree(pid)` 对进程组发信号（`packages/coding-agent/src/core/tools/bash.ts:132`）。
-- macOS 在 `SIGKILL` 前先对进程组发 `SIGSTOP`，避免被杀的子进程唤醒 shell 后继续执行下一条命令；这是尽力而为，不是原子冻结（`packages/coding-agent/src/utils/shell.ts:291`）。
-- Windows 走 `taskkill /F /T`（`packages/coding-agent/src/utils/shell.ts:272`）；启动时把 pid 登记到全局集合（`packages/coding-agent/src/core/tools/bash.ts:141`），退出时可清理遗留的 detached 子进程。
+- 非 Windows 用 `detached: true` 启动，`killProcessTree(pid)` 对进程组发信号（`packages/coding-agent/src/core/tools/bash.ts:133`）。
+- macOS 在 `SIGKILL` 前先对进程组发 `SIGSTOP`，避免被杀的子进程唤醒 shell 后继续执行下一条命令；这是尽力而为，不是原子冻结（`packages/coding-agent/src/utils/shell.ts:318`）。
+- Windows 走 `taskkill /F /T`（`packages/coding-agent/src/utils/shell.ts:299`）；启动时把 pid 登记到全局集合（`packages/coding-agent/src/core/tools/bash.ts:148`），退出时可清理遗留的 detached 子进程。
 
-shell 的选择顺序是：设置里的 `shellPath` → Windows 上的 Git Bash（已知安装位置、`git var GIT_SHELL_PATH` 推导、PATH 上的 `bash.exe`）→ Unix 的 `/bin/bash` → PATH 上的 `bash` → `sh`（`packages/coding-agent/src/utils/shell.ts:108`）。旧式 WSL launcher 用 `-s` 从 stdin 读命令，避免 argv 传递被 WSL 改写；其余 shell 用 `-c`（`packages/coding-agent/src/utils/shell.ts:26`）。
+shell 的选择顺序是：设置里的 `shellPath` → Windows 上的 Git Bash（已知安装位置、`git var GIT_SHELL_PATH` 推导、PATH 上的 `bash.exe`）→ Unix 的 `/bin/bash` → PATH 上的 `bash` → `sh`（`packages/coding-agent/src/utils/shell.ts:135`）。旧式 WSL launcher 用 `-s` 从 stdin 读命令，避免 argv 传递被 WSL 改写；其余 shell 用 `-c`（`packages/coding-agent/src/utils/shell.ts:41`）。
 
-工作目录取 `ctx?.cwd || cwd`，启动前用 `fsAccess` 检查存在（`packages/coding-agent/src/core/tools/bash.ts:124`）。环境变量来自 `getShellEnv()`：它在 `process.env` 上补一个受管 bin 目录到 PATH，然后原样返回（`packages/coding-agent/src/utils/shell.ts:201`）。`resolveSpawnContext()` 只删除并可选重建五个 `PI_*` 变量（session id、session file、provider、model、reasoning level），其余环境全部保留（`packages/coding-agent/src/core/tools/bash.ts:226`）。这意味着父进程环境里存在的 API key、代理变量等对 shell 可见；工具层没有凭据剥离逻辑。`spawnHook` 在最后执行，可以改 command、cwd 或 env（`packages/coding-agent/src/core/tools/bash.ts:243`）。
+工作目录取 `ctx?.cwd || cwd`，启动前用 `fsAccess` 检查存在（`packages/coding-agent/src/core/tools/bash.ts:125`）。环境变量来自 `getShellEnv()`：它在 `process.env` 上补一个受管 bin 目录到 PATH，然后原样返回（`packages/coding-agent/src/utils/shell.ts:228`）。`resolveSpawnContext()` 只删除并可选重建五个 `PI_*` 变量（session id、session file、provider、model、reasoning level），其余环境全部保留（`packages/coding-agent/src/core/tools/bash.ts:233`）。这意味着父进程环境里存在的 API key、代理变量等对 shell 可见；工具层没有凭据剥离逻辑。`spawnHook` 在最后执行，可以改 command、cwd 或 env（`packages/coding-agent/src/core/tools/bash.ts:250`）。
 
 输出处理：
 
-- stdout 和 stderr 都绑定到同一个 `onData`，按到达顺序写入 `OutputAccumulator`（`packages/coding-agent/src/core/tools/bash.ts:166`）。
-- 流式更新通过 `onUpdate` 发送，节流 100ms（`packages/coding-agent/src/core/tools/renderers/bash.ts:19`）；尾部截断、临时文件路径放在 `details` 中（`packages/coding-agent/src/core/tools/bash.ts:322`、`packages/coding-agent/src/core/tools/bash.ts:339`）。
-- 模型看到的是尾部 2000 行/50KB；被截断时追加 `[Showing lines A-B of N. Full output: /path]`，无法保存完整输出时改为错误说明（`packages/coding-agent/src/core/tools/bash.ts:371`）。
-- 退出码非 0 时返回 `isError: true`，内容追加 `Command exited with code N`（`packages/coding-agent/src/core/tools/bash.ts:447`）；超时、主动中止也以 error result 返回，并保留已经产生的输出。
-- 给 codemode 的 `structuredContent.output` 上限是 1MB（`packages/coding-agent/src/core/tools/bash.ts:23`），超出时保留头尾各一半并插入省略标记（`packages/coding-agent/src/core/tools/bash.ts:434`）。这不是模型上下文，模型只看到短快照。
+- stdout 和 stderr 都绑定到同一个 `onData`，按到达顺序写入 `OutputAccumulator`（`packages/coding-agent/src/core/tools/bash.ts:173`）。
+- 流式更新通过 `onUpdate` 发送，节流 100ms（`packages/coding-agent/src/core/tools/renderers/bash.ts:19`）；尾部截断、临时文件路径放在 `details` 中（`packages/coding-agent/src/core/tools/bash.ts:329`、`packages/coding-agent/src/core/tools/bash.ts:346`）。
+- 模型看到的是尾部 2000 行/50KB；被截断时追加 `[Showing lines A-B of N. Full output: /path]`，无法保存完整输出时改为错误说明（`packages/coding-agent/src/core/tools/bash.ts:378`）。
+- 退出码非 0 时返回 `isError: true`，内容追加 `Command exited with code N`（`packages/coding-agent/src/core/tools/bash.ts:454`）；超时、主动中止也以 error result 返回，并保留已经产生的输出。
+- 给 codemode 的 `structuredContent.output` 上限是 1MB（`packages/coding-agent/src/core/tools/bash.ts:24`），超出时保留头尾各一半并插入省略标记（`packages/coding-agent/src/core/tools/bash.ts:441`）。这不是模型上下文，模型只看到短快照。
 
 `bash-executor.ts` 是另一条路径：它服务用户 `!` 命令和 RPC 的 `executeBash()`，会剥 ANSI、去 `\r`、清理控制字符，并用 2×上限的滚动缓冲保留尾部（`packages/coding-agent/src/core/bash-executor.ts:58`、`packages/coding-agent/src/core/bash-executor.ts:79`）。模型 bash 工具没有这层清洗，只有 UTF-8 解码；ANSI 和控制字符可能原样进入模型上下文。
 
@@ -206,7 +206,7 @@ shell 的选择顺序是：设置里的 `shellPath` → Windows 上的 Git Bash�
 
 ### grep：ripgrep 的 JSON 流解析
 
-`grep` 不自己遍历文件。它先 `ensureTool("rg")`：优先使用 PATH 上的 `rg`，否则用受管 bin 目录中的版本，缺失时按平台下载；`PI_OFFLINE` 打开时只报错不下载（`packages/coding-agent/src/utils/tools-manager.ts:337`）。下载失败会返回“ripgrep 不可用”的错误。
+`grep` 不自己遍历文件。它先 `ensureTool("rg")`：优先使用 PATH 上的 `rg`，否则用受管 bin 目录中的版本，缺失时按平台下载；`PI_OFFLINE` 打开时只报错不下载（`packages/coding-agent/src/utils/tools-manager.ts:338`）。下载失败会返回“ripgrep 不可用”的错误。
 
 实际参数在 `packages/coding-agent/src/core/tools/grep.ts:163`：
 
@@ -257,7 +257,7 @@ glob 语义有几个细节：
 - 对 Windows PowerShell 5.1 追加退出码修正：5.1 会把重定向的原生 stderr 变成 `NativeCommandError` 错误记录，导致 `git push 2>&1 | Select-Object` 明明成功却 `$?` 为 false；修正只在最后一条语句失败且 `$LASTEXITCODE -eq 0` 时返回 0，并以单独的 `;` 防止未完成的管道被后缀接续执行（`packages/coding-agent/src/core/tools/powershell.ts:24`）。如果命令本身以反引号结尾，则不加后缀，避免继续行拼接。
 - 使用 `PS>` 作为 TUI 提示符（`packages/coding-agent/src/core/tools/powershell.ts:63`），临时文件前缀为 `pi-powershell`（`packages/coding-agent/src/core/tools/powershell.ts:66`）。
 
-平台选择没有隐式切换：`getPowerShellConfig()` 在非 Windows 直接抛错（`packages/coding-agent/src/utils/shell.ts:175`）。Windows 上它优先 `pwsh.exe`（PATH、`%ProgramFiles%\PowerShell\7`），再退回 `powershell.exe`（PATH、System32）（`packages/coding-agent/src/utils/shell.ts:174`），启动参数是 `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`（`packages/coding-agent/src/utils/shell.ts:171`）。要让模型用 PowerShell，需要在 `defaultTools` 或 `--tools` 中把 `bash` 换成 `powershell`；`!` 命令仍然走 bash。
+平台选择没有隐式切换：`getPowerShellConfig()` 在非 Windows 直接抛错（`packages/coding-agent/src/utils/shell.ts:202`）。Windows 上它优先 `pwsh.exe`（PATH、`%ProgramFiles%\PowerShell\7`），再退回 `powershell.exe`（PATH、System32）（`packages/coding-agent/src/utils/shell.ts:201`），启动参数是 `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`（`packages/coding-agent/src/utils/shell.ts:198`）。要让模型用 PowerShell，需要在 `defaultTools` 或 `--tools` 中把 `bash` 换成 `powershell`；`!` 命令仍然走 bash。
 
 ## 输出控制与并发安全
 
@@ -312,7 +312,7 @@ bash 不把全部输出堆在内存里。`OutputAccumulator` 用流式 `TextDeco
 | 工具 | 提示形态 | 代码位置 |
 | --- | --- | --- |
 | `read` | `Use offset=N to continue`；首行超限时给 `sed` 命令 | `packages/coding-agent/src/core/tools/read.ts:318` |
-| `bash` | `Showing lines A-B of N. Full output: <path>`；超时/中止/退出码 | `packages/coding-agent/src/core/tools/bash.ts:371` |
+| `bash` | `Showing lines A-B of N. Full output: <path>`；超时/中止/退出码 | `packages/coding-agent/src/core/tools/bash.ts:378` |
 | `grep` | 匹配上限、字节上限、单行截断三类提示 | `packages/coding-agent/src/core/tools/grep.ts:301` |
 | `find` | 结果上限、字节上限 | `packages/coding-agent/src/core/tools/find.ts:331` |
 | `ls` | 条目上限、字节上限 | `packages/coding-agent/src/core/tools/ls.ts:146` |
@@ -343,7 +343,7 @@ bash 不把全部输出堆在内存里。`OutputAccumulator` 用流式 `TextDeco
 
 ### section 顺序与内容
 
-`buildSystemPromptSections()` 返回一个按插入顺序排列的 `Record<string, string>`，除 `preamble` 外每段都用同名标签包起来（`packages/coding-agent/src/core/system-prompt.ts:128`）。默认顺序是：
+`buildSystemPromptSections()` 返回一个按插入顺序排列的 `Record<string, string>`，除 `preamble` 外每段都用同名标签包起来（`packages/coding-agent/src/core/system-prompt.ts:146`）。默认顺序是：
 
 ```text
 preamble                 无标签，固定人设
@@ -353,34 +353,36 @@ preamble                 无标签，固定人设
 <addendum>               appendSystemPrompt（可选）
 <project_context>        AGENTS.md 等（可选）
 <skills>                 available_skills（可选）
+<model>                  当前模型名称/ID/提供商，随切模型动态更新（1.9.1 新增）
 <cwd>                    工作目录（反斜杠归一为 /）
 <custom_name>            扩展提供的 section（可选，按注册顺序）
 ```
 
 具体来源：
 
-- `preamble`：没有 `customPrompt` 时是固定的一句话（`packages/coding-agent/src/core/system-prompt.ts:155`）；有 `customPrompt` 时整段替换（`packages/coding-agent/src/core/system-prompt.ts:152`）。
-- `tools`：只列 `declaredTools` 中有 `promptSnippet` 的工具；隐藏工具不列。列表末尾固定追加 `Additional tools may be available.`（`packages/coding-agent/src/core/system-prompt.ts:160`）。没有可见工具时显示 `(none)`。
-- `rules`：`buildRules()` 先按工具组合加一条 shell 兜底规则，再加每个激活工具的 `promptGuidelines`，再加全局 `promptGuidelines`，最后去重后追加 `Be concise in your responses` 和 `Show file paths clearly when working with files`（`packages/coding-agent/src/core/system-prompt.ts:88`）。
-- `docs`：由 `getReadmePath()`、`getDocsPath()`、`getExamplesPath()` 生成绝对路径，只有用户问 harness/SDK/扩展/TUI 等 pi 自身问题时才建议读（`packages/coding-agent/src/core/system-prompt.ts:162`）。
-- `addendum`：`appendSystemPrompt` 非空时生成（`packages/coding-agent/src/core/system-prompt.ts:171`）。
-- `project_context`：`renderProjectContext()` 生成 `Project-specific instructions and guidelines:` 加每个文件的 `<project_instructions path="...">`（`packages/coding-agent/src/core/system-prompt.ts:79`、`packages/coding-agent/src/core/system-prompt.ts:172`）。
-- `skills`：只有 read 或 bash 被声明（或 selected 但被隐藏）且存在技能时生成；`formatSkillsForPrompt()` 的读取提示会按 `read`、`bash`、`indirect` 三态降级（`packages/coding-agent/src/core/system-prompt.ts:173`、`packages/coding-agent/src/core/skills.ts:358`）。
-- `cwd`：`cwd.replace(/\\/g, "/")`，保证跨平台文本稳定（`packages/coding-agent/src/core/system-prompt.ts:182`）。
-- 自定义 section：名字必须匹配 `/^[a-z][a-z0-9_-]*$/`，且不能叫 `preamble`（`packages/coding-agent/src/core/system-prompt.ts:145`）；内容非空才加入，插入位置在 `cwd` 之后（`packages/coding-agent/src/core/system-prompt.ts:183`）。
+- `preamble`：没有 `customPrompt` 时是固定的一句话（`packages/coding-agent/src/core/system-prompt.ts:174`）；有 `customPrompt` 时整段替换（`packages/coding-agent/src/core/system-prompt.ts:171`）。
+- `tools`：只列 `declaredTools` 中有 `promptSnippet` 的工具；隐藏工具不列。列表末尾固定追加 `Additional tools may be available.`（`packages/coding-agent/src/core/system-prompt.ts:179`）。没有可见工具时显示 `(none)`。
+- `rules`：`buildRules()` 先按工具组合加一条 shell 兜底规则，再加每个激活工具的 `promptGuidelines`，再加全局 `promptGuidelines`，最后去重后追加 `Be concise in your responses` 和 `Show file paths clearly when working with files`（`packages/coding-agent/src/core/system-prompt.ts:101`）。
+- `docs`：由 `getReadmePath()`、`getDocsPath()`、`getExamplesPath()` 生成绝对路径，只有用户问 harness/SDK/扩展/TUI 等 pi 自身问题时才建议读（`packages/coding-agent/src/core/system-prompt.ts:181`）。
+- `addendum`：`appendSystemPrompt` 非空时生成（`packages/coding-agent/src/core/system-prompt.ts:190`）。
+- `project_context`：`renderProjectContext()` 生成 `Project-specific instructions and guidelines:` 加每个文件的 `<project_instructions path="...">`（`packages/coding-agent/src/core/system-prompt.ts:92`、`packages/coding-agent/src/core/system-prompt.ts:191`）。
+- `skills`：只有 read 或 bash 被声明（或 selected 但被隐藏）且存在技能时生成；`formatSkillsForPrompt()` 的读取提示会按 `read`、`bash`、`indirect` 三态降级（`packages/coding-agent/src/core/system-prompt.ts:192`、`packages/coding-agent/src/core/skills.ts:364`）。
+- `model`：由 `renderModel()` 生成当前模型名称与提供商（`packages/coding-agent/src/core/system-prompt.ts:140-143`、`packages/coding-agent/src/core/system-prompt.ts:202`），避免部分模型（如 Qwen4）在未点名时跳过推理。
+- `cwd`：`cwd.replace(/\\/g, "/")`，保证跨平台文本稳定（`packages/coding-agent/src/core/system-prompt.ts:203`）。
+- 自定义 section：名字必须匹配 `/^[a-z][a-z0-9_-]*$/`，且不能叫 `preamble`（`packages/coding-agent/src/core/system-prompt.ts:164`）；内容非空才加入，插入位置在 `cwd` 之后（`packages/coding-agent/src/core/system-prompt.ts:204`）。
 
 ### customPrompt、appendSystemPrompt、forceSystemPrompt
 
 三者的作用范围不同，不能简单按“优先级”线性排列：
 
-- **`customPrompt`**：替换默认的 preamble/tools/rules/docs 四段，但 `addendum`、`project_context`、`skills`、`cwd` 和自定义 section 仍会追加（`packages/coding-agent/src/core/system-prompt.ts:152`）。它通常来自 `--system-prompt`、项目 `.pi/SYSTEM.md` 或全局 `~/.pi/agent/SYSTEM.md`（`packages/coding-agent/src/core/resource-loader.ts:697`）；项目级文件受项目信任门控（`packages/coding-agent/src/core/resource-loader.ts:1255`）。因为 tools/rules 被跳过，自定义提示词必须自己重新声明工具使用规则。
-- **`appendSystemPrompt`**：增量，不替换任何默认段，生成 `<addendum>`。它来自多个 `--append-system-prompt` 或 `APPEND_SYSTEM.md`，多个来源用 `\n\n` 连接（`packages/coding-agent/src/core/agent-session.ts:1809`）。
-- **`forceSystemPrompt`**：整个请求头替换。`buildSystemPromptState()` 看到它就直接返回 `{ content: forced }`，不生成 sections（`packages/coding-agent/src/core/system-prompt.ts:202`）。它由 `before_agent_start` handler 返回 `systemPrompt` 设置（`packages/coding-agent/src/core/extensions/runner.ts:1472`）；多个 handler 依次执行，后返回 `systemPrompt` 的值覆盖先前值。
-- **扩展 `sections`**：最后写入 `promptSections`，同名 section 会覆盖之前的值（`preamble` 除外）（`packages/coding-agent/src/core/system-prompt.ts:183`）。这给扩展留了改写 `tools`、`rules` 等段的口子，但也意味着扩展要对覆盖后的语义负责。
+- **`customPrompt`**：替换默认的 preamble/tools/rules/docs 四段，但 `addendum`、`project_context`、`skills`、`cwd` 和自定义 section 仍会追加（`packages/coding-agent/src/core/system-prompt.ts:171`）。它通常来自 `--system-prompt`、项目 `.pi/SYSTEM.md` 或全局 `~/.pi/agent/SYSTEM.md`（`packages/coding-agent/src/core/resource-loader.ts:697`）；项目级文件受项目信任门控（`packages/coding-agent/src/core/resource-loader.ts:1255`）。因为 tools/rules 被跳过，自定义提示词必须自己重新声明工具使用规则。
+- **`appendSystemPrompt`**：增量，不替换任何默认段，生成 `<addendum>`。它来自多个 `--append-system-prompt` 或 `APPEND_SYSTEM.md`，多个来源用 `\n\n` 连接（`packages/coding-agent/src/core/agent-session.ts:1842`）。
+- **`forceSystemPrompt`**：整个请求头替换。`buildSystemPromptState()` 看到它就直接返回 `{ content: forced }`，不生成 sections（`packages/coding-agent/src/core/system-prompt.ts:223`）。它由 `before_agent_start` handler 返回 `systemPrompt` 设置（`packages/coding-agent/src/core/extensions/runner.ts:1473`）；多个 handler 依次执行，后返回 `systemPrompt` 的值覆盖先前值。
+- **扩展 `sections`**：最后写入 `promptSections`，同名 section 会覆盖之前的值（`preamble` 除外）（`packages/coding-agent/src/core/system-prompt.ts:204`）。这给扩展留了改写 `tools`、`rules` 等段的口子，但也意味着扩展要对覆盖后的语义负责。
 
 实际请求文本的优先级因此是：`forceSystemPrompt` 存在时整段替换；否则先用默认的 `preamble`/`tools`/`rules`/`docs` 四段，或用 `customPrompt` 替换这四段，再依次追加 `addendum`、`project_context`、`skills`、`cwd` 和扩展 section，同名 section 以扩展最后写入的为准。
 
-`forceSystemPrompt` 不写入 transcript：session 仍然 diff 并持久化结构化 sections，只在请求投影时把系统消息折叠成一个头（`packages/coding-agent/src/core/agent-session.ts:1885`）。因此它对模型是“整段替换”，对会话记录仍然是“分段可回放”。如果 forced 文本变化，请求头文本随之变化，前缀缓存无法跨变化复用。
+`forceSystemPrompt` 不写入 transcript：session 仍然 diff 并持久化结构化 sections，只在请求投影时把系统消息折叠成一个头（`packages/coding-agent/src/core/agent-session.ts:1921`）。因此它对模型是“整段替换”，对会话记录仍然是“分段可回放”。如果 forced 文本变化，请求头文本随之变化，前缀缓存无法跨变化复用。
 
 ### 项目上下文注入
 
@@ -392,22 +394,22 @@ preamble                 无标签，固定人设
 
 工具定义里的 `promptSnippet` 和 `promptGuidelines` 不会进入工具参数 schema，而是由 session 收集成两个 map：
 
-- `_toolPromptSnippets`：注册表中所有有 snippet 的工具（`packages/coding-agent/src/core/agent-session.ts:1800`）。
-- `_toolPromptGuidelines`：所有有 guideline 的工具（`packages/coding-agent/src/core/agent-session.ts:1822`）。
+- `_toolPromptSnippets`：注册表中所有有 snippet 的工具（`packages/coding-agent/src/core/agent-session.ts:1833`）。
+- `_toolPromptGuidelines`：所有有 guideline 的工具（`packages/coding-agent/src/core/agent-session.ts:1856`）。
 
 `buildSystemPromptSections()` 只对 `selectedTools - hiddenTools` 里、且存在 snippet 的工具生成 `- name: snippet`；guideline 也只随激活工具进入 `<rules>`。所以：
 
 - 未激活的 grep/find/ls 不会出现在默认提示词里，也不会把它们的 guideline 带进来。
 - 自定义工具没有 `promptSnippet` 时不会出现在 `<tools>`，但它的 `description` 仍然会随工具声明发给模型。
 - `prepareLoadout` 的 `hiddenDeclarations` 会让工具从 `<tools>` 和 `<rules>` 里消失，但它仍然可以执行；codemode 因此可以在自己的 description 里重新描述这些工具。
-- bash/powershell 的 `PI_*` guideline 只在 `exposeSessionEnvironment` 为 true 时注入（`packages/coding-agent/src/core/tools/bash.ts:290`）。
+- bash/powershell 的 `PI_*` guideline 只在 `exposeSessionEnvironment` 为 true 时注入（`packages/coding-agent/src/core/tools/bash.ts:297`）。
 
 ### sections 设计与缓存
 
-`SystemMessage.sections` 的契约是“有序、按名字替换、`null` 删除”（`packages/ai/src/types.ts:584`）。这带来三个直接后果：
+`SystemMessage.sections` 的契约是“有序、按名字替换、`null` 删除”（`packages/ai/src/types.ts:598`）。这带来三个直接后果：
 
-1. **稳定前缀。** 每次只对变化的 section 生成 patch（`packages/coding-agent/src/core/system-prompt.ts:216`）；没有变化的工具集合和提示词不会重写整个头。
-2. **工具声明是增量。** `declareToolChanges()` 把 `context.tools` 与 transcript 中已声明的集合做 diff，写成 `toolsAdded`/`toolsRemoved`，不重新发送全部工具（`packages/agent/src/agent-loop.ts:342`）。只重排同名工具不会产生 patch（`packages/coding-agent/src/core/agent-session.ts:1668`）。
+1. **稳定前缀。** 每次只对变化的 section 生成 patch（`packages/coding-agent/src/core/system-prompt.ts:237`）；没有变化的工具集合和提示词不会重写整个头。
+2. **工具声明是增量。** `declareToolChanges()` 把 `context.tools` 与 transcript 中已声明的集合做 diff，写成 `toolsAdded`/`toolsRemoved`，不重新发送全部工具（`packages/agent/src/agent-loop.ts:342`）。只重排同名工具不会产生 patch（`packages/coding-agent/src/core/agent-session.ts:1701`）。
 3. **provider 能力决定代价。** 支持对话中 system message 的 provider 保留历史消息，更新就地生效，缓存前缀可以继续复用；不支持的需要 `collapseSystemMessages()` 把历史 system message 折叠成一个新的头（`packages/ai/src/utils/transcript.ts:108`），section 变化会使缓存前缀失效。工具声明的兼容模式也做了折中：在 `"additions"` 传输下，只有删除/重定义才折叠到头部，后续新增仍可挂在后面（`packages/ai/src/utils/transcript.ts:249`）。
 
 ```text
@@ -427,7 +429,7 @@ preamble                 无标签，固定人设
 
 ## 工具结果如何渲染
 
-renderer 是 `ToolDefinition` 的可选字段，不参与 agent loop。TUI 的 `ToolExecutionComponent` 从 session 的扩展 runner 解析 renderer：扩展 resolver 先执行，最后回退到内置 renderer（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:2424`）。
+renderer 是 `ToolDefinition` 的可选字段，不参与 agent loop。TUI 的 `ToolExecutionComponent` 从 session 的扩展 runner 解析 renderer：扩展 resolver 先执行，最后回退到内置 renderer（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:2468`）。
 
 调用 renderer 的契约是：
 
@@ -450,7 +452,7 @@ renderResult({ content, details }, { expanded, isPartial }, theme, context): Com
 
 渲染失败或没有 renderer 时，`createResultFallback()` 取 `getTextOutput()` 的纯文本，剥 ANSI、清理二进制字符、按 `showImages` 决定图片是否用占位符，然后截到 10 行（`packages/coding-agent/src/core/tools/render-utils.ts:53`）。这条 fallback 保证第三方工具即使完全不提供 renderer，也能在 TUI 里看到结果。
 
-工具结果进入会话的路径与渲染无关：agent loop 在 `message_end` 时把 `ToolResultMessage` 追加到 session（`packages/coding-agent/src/core/agent-session.ts:1216`），session manager 再把它作为 message entry 持久化（`packages/coding-agent/src/core/session-manager.ts:1226`）。`nestedCalls` 在 `message_start` 时挂到结果消息上，随后随消息一起落盘（`packages/coding-agent/src/core/agent-session.ts:1174`）。
+工具结果进入会话的路径与渲染无关：agent loop 在 `message_end` 时把 `ToolResultMessage` 追加到 session（`packages/coding-agent/src/core/agent-session.ts:1239`），session manager 再把它作为 message entry 持久化（`packages/coding-agent/src/core/session-manager.ts:1243`）。`nestedCalls` 在 `message_start` 时挂到结果消息上，随后随消息一起落盘（`packages/coding-agent/src/core/agent-session.ts:1197`）。
 
 ## 安全边界与设计权衡
 
@@ -467,9 +469,9 @@ cwd 只是默认基准，不是边界。`resolveToCwd()` 调用 `resolvePath()`�
 - `read` 可以读 cwd 外的文件，还会尝试 macOS 文件名变体（`packages/coding-agent/src/core/tools/path-utils.ts:86`）。
 - `write` 可以写绝对路径并自动创建父目录；`edit` 也接受绝对路径，但要求文件已经存在。两者都没有工作区围栏。
 - `grep`/`find`/`ls` 可以搜索任意存在且可访问的路径。
-- `bash` 的 cwd 存在性检查只验证目录存在，不限制命令访问其他路径（`packages/coding-agent/src/core/tools/bash.ts:124`）。
+- `bash` 的 cwd 存在性检查只验证目录存在，不限制命令访问其他路径（`packages/coding-agent/src/core/tools/bash.ts:125`）。
 
-bash 的环境继承同样没有安全过滤：`getShellEnv()` 展开 `process.env`，只补 bin 目录；`resolveSpawnContext()` 只清理五个 `PI_*`（`packages/coding-agent/src/utils/shell.ts:201`、`packages/coding-agent/src/core/tools/bash.ts:226`）。父进程里的 API key、代理、SSH agent 等对命令可见。工具层没有内置沙箱；隔离需要容器、虚拟机或外部策略层。
+bash 的环境继承同样没有安全过滤：`getShellEnv()` 展开 `process.env`，只补 bin 目录；`resolveSpawnContext()` 只清理五个 `PI_*`（`packages/coding-agent/src/utils/shell.ts:228`、`packages/coding-agent/src/core/tools/bash.ts:233`）。父进程里的 API key、代理、SSH agent 等对命令可见。工具层没有内置沙箱；隔离需要容器、虚拟机或外部策略层。
 
 ### 设计权衡
 

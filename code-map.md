@@ -1,6 +1,6 @@
 # 代码地图与术语
 
-> 分析基线：pi 1.6.1 · commit ef17a41ad。本文引用的行号以该提交为准。
+> 分析基线：pi 1.9.1 · commit 7cf495dd7。本文引用的行号以该提交为准。
 
 这篇不是教程，而是索引：想改一个行为时，先在这里找到入口，再去对应专题读细节。最后一节列出容易误读的概念，以及调试时可用的钩子。
 
@@ -27,7 +27,7 @@
 | 目标 | 入口 | 说明 |
 | --- | --- | --- |
 | 新增 CLI 参数 | `packages/coding-agent/src/cli/args.ts` | `Args` 接口、`parseArgs()`、`printHelp()` 三处都要改 |
-| 改启动顺序 | `packages/coding-agent/src/main.ts:605` | 旁路命令、迁移、会话、服务、模式分发 |
+| 改启动顺序 | `packages/coding-agent/src/main.ts:606` | 旁路命令、迁移、会话、服务、模式分发 |
 | 改系统提示词 | `packages/coding-agent/src/core/system-prompt.ts` | `buildSystemPromptSections()`；运行期覆盖在 `AgentSession._preparePromptAndToolLoadout()` |
 | 改内置工具 | `packages/coding-agent/src/core/tools/` | 每个工具有 `createXTool()` 与 `createXToolDefinition()` 两套 |
 | 改工具渲染 | `packages/coding-agent/src/core/tools/renderers/` | TUI 侧的 `renderCall`/`renderResult` |
@@ -49,7 +49,7 @@
 
 ## 磁盘与配置布局
 
-默认 agent 目录是 `~/.pi/agent`，可用 `PI_CODING_AGENT_DIR` 覆盖（`packages/coding-agent/src/config.ts:630`）。
+默认 agent 目录是 `~/.pi/agent`，可用 `PI_CODING_AGENT_DIR` 覆盖（`packages/coding-agent/src/config.ts:637`）。
 
 | 路径 | 内容 |
 | --- | --- |
@@ -77,8 +77,8 @@
 | `AgentMessage` | `packages/agent/src/types.ts` | 应用消息，可含自定义类型 |
 | `AgentTool` | `packages/agent/src/types.ts` | 循环可执行的工具 |
 | `AgentEvent` | `packages/agent/src/types.ts:528` | 回合/工具级事件 |
-| `AgentSessionEvent` | `packages/coding-agent/src/core/agent-session.ts:210` | 会话级事件 |
-| `ToolDefinition` | `packages/coding-agent/src/core/extensions/types.ts:605` | 扩展/UI 侧工具定义 |
+| `AgentSessionEvent` | `packages/coding-agent/src/core/agent-session.ts:211` | 会话级事件 |
+| `ToolDefinition` | `packages/coding-agent/src/core/extensions/types.ts:610` | 扩展/UI 侧工具定义 |
 | `SessionEntry` | `packages/coding-agent/src/core/session-manager.ts:183` | 会话文件中的一行 |
 | `SessionContext` | 同上 | 从叶子回溯出的消息/模型/thinking |
 | Durable `Entry` | `packages/durable/src/entries.ts` | 提交日志中的不可变条目 |
@@ -97,7 +97,7 @@ turn_end
 agent_end
 ```
 
-扩展层事件（`packages/coding-agent/src/core/extensions/types.ts:1434`）比 Agent 事件更宽，常用的有：
+扩展层事件（`packages/coding-agent/src/core/extensions/types.ts:1439`）比 Agent 事件更宽，常用的有：
 
 | 类别 | 事件 |
 | --- | --- |

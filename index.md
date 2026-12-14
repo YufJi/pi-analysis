@@ -5,7 +5,7 @@ titleTemplate: false
 hero:
   name: Pi 实现解析
   text: 从终端到模型，拆解一个极简 agent harness
-  tagline: 以 pi 1.6.1 源码为基线，逐层分析模型访问、Agent 循环、CLI、会话、工具、终端渲染与平台化运行时。
+  tagline: 以 pi 1.9.1 源码为基线，逐层分析模型访问、Agent 循环、CLI、会话、工具、终端渲染与平台化运行时。
   image:
     src: /pi-mark.svg
     alt: Pi
@@ -66,9 +66,9 @@ features:
 | 项目 | 值 |
 | --- | --- |
 | 仓库 | `earendil-works/pi` |
-| 版本 | `1.6.1` |
-| 提交 | `ef17a41ad` |
-| 源码规模 | 12 个公共包，约 25.6 万行 `src/**/*.ts` |
+| 版本 | `1.9.1` |
+| 提交 | `7cf495dd7` |
+| 源码规模 | 12 个公共包，约 27.9 万行 `src/**/*.ts` |
 | 站点 | VitePress 1.6.4，本地搜索 |
 
 代码引用格式为 `packages/<包>/src/<文件>.ts:行号`。行号只对上述提交成立；如果你在更新的代码上阅读，函数名与结构通常仍可对应，但数字需要重新核对。

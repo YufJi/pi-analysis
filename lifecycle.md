@@ -1,6 +1,6 @@
 # 端到端生命周期：一条消息如何变成回答
 
-> 分析基线：pi 1.6.1 · commit ef17a41ad。本文引用的行号以该提交为准。
+> 分析基线：pi 1.9.1 · commit 7cf495dd7。本文引用的行号以该提交为准。
 
 前面的[全景篇](./architecture.md)给出了分层。这一篇只做一件事：跟踪一次真实输入，从进程启动、会话装配、提示词构造、模型流式响应、工具执行，到事件渲染与落盘，逐段说明谁在什么时候做了什么。中间会指出几个容易误判的顺序问题，例如“UI 先看到消息还是磁盘先写入”。
 
@@ -51,7 +51,7 @@ sessionManager = createSessionManager(...)       // 新建/恢复/fork/continue
 3. 解析模型作用域（`--models` 或设置里的 enabled models），构造 `CreateAgentSessionOptions`。
 4. 调 `createAgentSessionFromServices()` → `createAgentSession()`（`packages/coding-agent/src/core/sdk.ts:191`），得到 `AgentSession` 与 `AgentSessionRuntime`。
 
-`AgentSession` 的构造函数（`packages/coding-agent/src/core/agent-session.ts:522`）完成最后一段接线：
+`AgentSession` 的构造函数（`packages/coding-agent/src/core/agent-session.ts:545`）完成最后一段接线：
 
 ```text
 new Agent(...)                      // pi-agent-core 的实例
@@ -75,7 +75,7 @@ _restoreToolsFromTranscript()       // 恢复上次的工具装载
 | Print | `runPrintMode(runtime, { mode: "text" })` | 初始消息/参数 | 最终文本 |
 | JSON | `runPrintMode(runtime, { mode: "json" })` | 初始消息/参数 | 每条会话事件的 JSONL |
 
-四种模式共享 `AgentSession`，差异只在“消息从哪来、事件往哪去”。`runPrintMode()`（`packages/coding-agent/src/modes/print-mode.ts:34`）订阅会话事件；`mode === "json"` 时把每个事件经 `toJsonEvent()` 序列化后写 stdout，`text` 模式只保留最后的 assistant 文本。交互模式则在 `InteractiveMode.run()`（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:1274`）里先 `init()`，处理初始消息，然后进入 `getUserInput()` 循环。
+四种模式共享 `AgentSession`，差异只在“消息从哪来、事件往哪去”。`runPrintMode()`（`packages/coding-agent/src/modes/print-mode.ts:34`）订阅会话事件；`mode === "json"` 时把每个事件经 `toJsonEvent()` 序列化后写 stdout，`text` 模式只保留最后的 assistant 文本。交互模式则在 `InteractiveMode.run()`（`packages/coding-agent/src/modes/interactive/interactive-mode.ts:1310`）里先 `init()`，处理初始消息，然后进入 `getUserInput()` 循环。
 
 ## 3. 从键盘到 `prompt()`
 
@@ -282,19 +282,19 @@ while !abort:
 
 | 主题 | 文件 | 作用 |
 | --- | --- | --- |
-| 启动与模式 | `packages/coding-agent/src/main.ts:605` | 旁路命令、服务、模式分发 |
-| 会话门面 | `packages/coding-agent/src/core/agent-session.ts:409` | 输入预处理、运行编排、事件扇出 |
-| 提交入口 | `packages/coding-agent/src/core/agent-session.ts:2177` | `prompt()` |
-| 运行前准备 | `packages/coding-agent/src/core/agent-session.ts:2011` | 压缩、钩子、系统提示词、工具装载 |
+| 启动与模式 | `packages/coding-agent/src/main.ts:606` | 旁路命令、服务、模式分发 |
+| 会话门面 | `packages/coding-agent/src/core/agent-session.ts:432` | 输入预处理、运行编排、事件扇出 |
+| 提交入口 | `packages/coding-agent/src/core/agent-session.ts:2214` | `prompt()` |
+| 运行前准备 | `packages/coding-agent/src/core/agent-session.ts:2047` | 压缩、钩子、系统提示词、工具装载 |
 | Agent 生命周期 | `packages/agent/src/agent.ts:517` | `runWithLifecycle` |
 | 低层循环 | `packages/agent/src/agent-loop.ts:172` | turn、工具、队列 |
 | 模型流 | `packages/agent/src/agent-loop.ts:390` | `transformContext`/`convertToLlm`/stream |
 | 模型门面 | `packages/ai/src/models.ts:958` | `Models.streamSimple` |
-| 事件处理 | `packages/coding-agent/src/core/agent-session.ts:1168` | 扩展/UI/持久化顺序 |
-| 持久化 | `packages/coding-agent/src/core/session-manager.ts:1226` | 追加 entry |
-| 压缩触发 | `packages/coding-agent/src/core/agent-session.ts:3121` | `_checkCompaction` |
-| 重试 | `packages/coding-agent/src/core/agent-session.ts:3936` | `_prepareRetry` |
-| 交互输入 | `packages/coding-agent/src/modes/interactive/interactive-mode.ts:3540` | `!`、steer、普通提交 |
+| 事件处理 | `packages/coding-agent/src/core/agent-session.ts:1191` | 扩展/UI/持久化顺序 |
+| 持久化 | `packages/coding-agent/src/core/session-manager.ts:1243` | 追加 entry |
+| 压缩触发 | `packages/coding-agent/src/core/agent-session.ts:3183` | `_checkCompaction` |
+| 重试 | `packages/coding-agent/src/core/agent-session.ts:4002` | `_prepareRetry` |
+| 交互输入 | `packages/coding-agent/src/modes/interactive/interactive-mode.ts:3589` | `!`、steer、普通提交 |
 | print/json | `packages/coding-agent/src/modes/print-mode.ts:34` | 单次输出与事件序列化 |
 
 ## 继续阅读

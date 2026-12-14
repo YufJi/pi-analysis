@@ -1,6 +1,6 @@
 # pi-agent-core：Agent 运行时
 
-> 分析基线：pi 1.6.1，git commit `ef17a41ad`。  
+> 分析基线：pi 1.9.1 · commit 7cf495dd7。  
 > 范围：`packages/agent` 的源码与测试；行号以该 commit 为准。
 
 `pi-agent-core` 是 pi 的 agent 运行时。它不实现 provider、不管理 CLI 会话文件，也不定义具体工具，只负责四件事：维护 transcript、驱动一次或多次模型请求、执行模型请求的工具、把运行过程变成可消费的事件。源码六个文件约 2.5k 行，中心是 `Agent` 类与 `agent-loop.ts` 里的 `runLoop`。
@@ -111,7 +111,7 @@ pi-ai 的 `SystemMessage` 是“某个时间点的系统指令与工具声明”
 - `toolsAdded` / `toolsRemoved`：声明工具集合的增量。
 - `timestamp`：消息时间。
 
-这些字段定义在 `packages/ai/src/types.ts:579`。`getCurrentTools()` 顺序回放所有 system message 的增删，得到当前工具集合（`packages/ai/src/utils/transcript.ts:58`）；`getCurrentSystemMessage()` 再把 `content` 拼接、`sections` 按名覆盖、工具回放成一个逻辑上的系统提示（`packages/ai/src/utils/transcript.ts:73`）；`getCurrentSystemPrompt()` 把它渲染成文本（`packages/ai/src/utils/transcript.ts:99`）。
+这些字段定义在 `packages/ai/src/types.ts:593`。`getCurrentTools()` 顺序回放所有 system message 的增删，得到当前工具集合（`packages/ai/src/utils/transcript.ts:58`）；`getCurrentSystemMessage()` 再把 `content` 拼接、`sections` 按名覆盖、工具回放成一个逻辑上的系统提示（`packages/ai/src/utils/transcript.ts:73`）；`getCurrentSystemPrompt()` 把它渲染成文本（`packages/ai/src/utils/transcript.ts:99`）。
 
 `Agent` 初始化时把 `initialState.systemPrompt` 和 `initialState.tools` 折叠成首条 system message；如果 `messages[0]` 已经是 system message，则不再插入（`packages/agent/src/agent.ts:86`、`packages/agent/src/agent.ts:87`）。工具在写入 transcript 前经过 `toToolDeclaration()`，只保留 `name`、`description`、`parameters`、`constrainedSampling`，去掉 `label`、`execute` 等运行时字段（`packages/ai/src/utils/transcript.ts:123`）。测试断言 transcript 里的工具没有 `execute`（`packages/agent/test/agent.test.ts:209`）。
 

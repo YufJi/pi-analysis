@@ -1,6 +1,6 @@
 # pi-ai：统一模型访问层
 
-> 分析基线：pi 1.6.1，git commit `ef17a41ad`。本文的结论来自阅读 `packages/ai/src` 与 `packages/ai/catalog` 下的源码；README 只用作查找入口的线索，不作为结论依据。
+> 分析基线：pi 1.9.1 · commit 7cf495dd7。本文的结论来自阅读 `packages/ai/src` 与 `packages/ai/catalog` 下的源码；README 只用作查找入口的线索，不作为结论依据。
 
 pi-ai 是 pi 的模型访问层。它把不同厂商的 HTTP、SSE、WebSocket 协议收敛成同一种消息结构、同一种事件流和同一套工具调用表示，同时负责模型目录、凭据解析、请求头注入、用量与成本计算。它不运行 agent，也不执行工具；它只把“一次模型请求”做好，并把失败编码进统一的返回结构。
 
@@ -31,8 +31,8 @@ pi-ai 的导出面刻意保持“核心无副作用”。根入口只导出类�
 
 - **不运行 agent 循环，不执行工具。** 工具调用只是 assistant 消息里的 `toolCall` 内容块；执行、结果消息、并发/顺序策略都在 pi-agent-core（`packages/agent/src/agent-loop.ts:518`）。
 - **不持久化会话，不做压缩。** pi-ai 只定义 `CredentialStore`、`ModelsStore` 接口和 `TranscriptContext` 数据结构；会话文件、压缩摘要、恢复策略由 coding-agent 决定。
-- **不选择默认模型，不读用户设置。** `createModels()` 不会自动注册任何 provider；`builtinModels()` 是显式的便利函数（`packages/ai/src/providers/all.ts:186`）。
-- **不负责计费。** `Usage.cost` 是按目录价格计算的估算值；只有提供商明确返回账单金额时才标记 `totalFromProvider`（`packages/ai/src/types.ts:477`、`packages/ai/src/models.ts:1289`）。
+- **不选择默认模型，不读用户设置。** `createModels()` 不会自动注册任何 provider；`builtinModels()` 是显式的便利函数（`packages/ai/src/providers/all.ts:190`）。
+- **不负责计费。** `Usage.cost` 是按目录价格计算的估算值；只有提供商明确返回账单金额时才标记 `totalFromProvider`（`packages/ai/src/types.ts:485`、`packages/ai/src/models.ts:1289`）。
 - **不负责远程目录的 HTTP 抓取。** pi-ai 定义 `refreshModels()` 协议和 `ModelsStore` 持久化接口；具体从哪个 URL 拉取、何时刷新，由 provider 或宿主决定（`packages/ai/src/models.ts:196`、`packages/ai/src/models-store.ts:21`）。
 - **不在 provider 层做工具参数校验。** 适配器只保证 `ToolCall.arguments` 是解析后的对象（或带 `argumentsError`），校验由工具执行层调用 `validateToolArguments()` 完成。
 
@@ -64,7 +64,7 @@ pi-agent-core 的 `StreamFn` 契约直接复用 pi-ai 的约定：接收已经�
 
 请求接口包括 `stream()`、`complete()`、`streamSimple()`、`completeSimple()`、deferred 响应的 fetch/cancel，以及 `generateImages()` 和 `classify()`。后两者被设计为“永不 reject”：未知 provider、未配置鉴权、缺少实现都返回错误结果对象（`packages/ai/src/models.ts:1021`、`packages/ai/src/models.ts:1039`）。
 
-**模型身份**由 `provider + id` 构成，`type` 决定它能用于哪类操作，`api` 决定由哪个协议实现处理。运行时查找使用 `getModel(provider, id)`；相等性判断使用 `modelsAreEqual()`，比较的是 `type`、`id`、`provider` 三个字段，不比较 `api`（`packages/ai/src/models.ts:1350`）。目录中同一 provider 的同一类型内 id 唯一；同一个上游模型可以同时有 chat 和 image/classifier 条目（`packages/ai/src/models.ts:182`）。因此“切换模型”至少有三个维度：换 provider、换 id、换 api；只比较 id 是不安全的。
+**模型身份**由 `provider + id` 构成，`type` 决定它能用于哪类操作，`api` 决定由哪个协议实现处理。运行时查找使用 `getModel(provider, id)`；相等性判断使用 `modelsAreEqual()`，比较的是 `type`、`id`、`provider` 三个字段，不比较 `api`（`packages/ai/src/models.ts:1354`）。目录中同一 provider 的同一类型内 id 唯一；同一个上游模型可以同时有 chat 和 image/classifier 条目（`packages/ai/src/models.ts:182`）。因此“切换模型”至少有三个维度：换 provider、换 id、换 api；只比较 id 是不安全的。
 
 ### `Provider`：运行时单元
 
@@ -86,11 +86,11 @@ pi-agent-core 的 `StreamFn` 契约直接复用 pi-ai 的约定：接收已经�
 - 传 `api: { "api-a": implA, "api-b": implB }` 时，`apiFor(model)` 按 `model.api` 查找；找不到就返回一个错误流，而不是抛异常（`packages/ai/src/models.ts:1151`、`packages/ai/src/models.ts:1158`）。
 - `images`、`classifiers` 也按 `model.api` 索引；至少要有一种实现，否则 `createProvider()` 直接拒绝构造（`packages/ai/src/models.ts:1119`）。
 
-`createProvider()` 还会把动态目录合并进静态基线：按 `${type}\0${id}` 建索引，动态条目覆盖同键基线，其余基线保留；合并只在发布时做一次，避免每次 `getModels()` 都重新计算（`packages/ai/src/models.ts:1130`）。Radius 是一个例外：它把网关返回的目录视为完整替换，而不是覆盖基线（`packages/ai/src/providers/radius.ts:35`）。
+`createProvider()` 还会把动态目录合并进静态基线：按 `${type}\0${id}` 建索引，动态条目覆盖同键基线，其余基线保留；合并只在发布时做一次，避免每次 `getModels()` 都重新计算（`packages/ai/src/models.ts:1130`）。Radius 是一个例外：它把网关返回的目录视为完整替换，而不是覆盖基线（`packages/ai/src/providers/radius.ts:40`）。
 
 ### `Api`：协议实现
 
-`Api` 是一个字符串标识，不是类。每个 `src/api/*.ts` 模块导出 `stream()` 与 `streamSimple()`，满足 `ProviderStreams` 形状；部分模块还导出 deferred 方法（`packages/ai/src/types.ts:333`）。`ApiOptionsMap` 把已知 API 映射到各自的完整选项类型，`ApiStreamOptions<TApi>` 因此能在 `Models.stream()` 上保留 provider 特有的参数（`packages/ai/src/types.ts:304`）。
+`Api` 是一个字符串标识，不是类。每个 `src/api/*.ts` 模块导出 `stream()` 与 `streamSimple()`，满足 `ProviderStreams` 形状；部分模块还导出 deferred 方法（`packages/ai/src/types.ts:337`）。`ApiOptionsMap` 把已知 API 映射到各自的完整选项类型，`ApiStreamOptions<TApi>` 因此能在 `Models.stream()` 上保留 provider 特有的参数（`packages/ai/src/types.ts:307`）。
 
 以 Anthropic 为例：`anthropicProvider()` 只导入模型目录和 lazy API 包装器；真正的 `@anthropic-ai/sdk` 在 `anthropic-messages.ts` 里，只有第一次请求时才加载（`packages/ai/src/providers/anthropic.ts:1`、`packages/ai/src/api/anthropic-messages.lazy.ts:4`）。
 
@@ -102,7 +102,7 @@ pi-agent-core 的 `StreamFn` 契约直接复用 pi-ai 的约定：接收已经�
 4. 创建 SDK client，注入 `apiKey`、`baseUrl`、默认 headers、`fetch`、`signal`；
 5. 把厂商事件翻译成 `AssistantMessageEvent`，并维护 `AssistantMessage` 的 content、usage、stopReason。
 
-`streamSimple()` 是“统一选项”入口：各适配器先调用 `buildBaseOptions()` 把 `reasoning` 夹到模型支持的范围，把 `maxTokens` 夹到上下文窗口内，再调用自己的 `stream()`（`packages/ai/src/api/simple-options.ts:49`、`packages/ai/src/api/openai-completions.ts:741`）。`stream()` 是“协议选项”入口，允许传 provider 特有的字段。
+`streamSimple()` 是“统一选项”入口：各适配器先调用 `buildBaseOptions()` 把 `reasoning` 夹到模型支持的范围，把 `maxTokens` 夹到上下文窗口内，再调用自己的 `stream()`（`packages/ai/src/api/simple-options.ts:49`、`packages/ai/src/api/openai-completions.ts:652`）。`stream()` 是“协议选项”入口，允许传 provider 特有的字段。
 
 ### 能力元数据
 
@@ -119,7 +119,7 @@ pi-agent-core 的 `StreamFn` 契约直接复用 pi-ai 的约定：接收已经�
 | `headers` | 模型级静态请求头 | `getAuth(model)`、`applyAuth()` |
 | `samplingParams`、`samplingParamsByThinkingLevel` | 默认采样参数 | `resolveSamplingParams()` |
 
-定义见 `packages/ai/src/types.ts:879`。这些字段不是装饰：它们直接决定请求参数、图片处理、价格和可用推理档位。`clampThinkingLevel()` 的规则是“优先向更高档位找，找不到再向更低档位找”，缺失的档位由 `thinkingLevelMap` 或 provider 默认值补齐（`packages/ai/src/models.ts:1325`）。
+定义见 `packages/ai/src/types.ts:901`。这些字段不是装饰：它们直接决定请求参数、图片处理、价格和可用推理档位。`clampThinkingLevel()` 的规则是“优先向更高档位找，找不到再向更低档位找”，缺失的档位由 `thinkingLevelMap` 或 provider 默认值补齐（`packages/ai/src/models.ts:1329`）。
 
 ### 一次 `streamSimple` 的完整调用链
 
@@ -160,7 +160,7 @@ AssistantMessageEventStream
 4. `applyAuth()` 调用 `getAuth(model)`，解析 api key/OAuth，合并 model 级 headers，返回新的 `requestModel`（可能带 auth 提供的 `baseUrl`）和 `requestOptions`（`apiKey`、`headers`、`env`、`identity` 等）（`packages/ai/src/models.ts:884`、`packages/ai/src/models.ts:905`）。
 5. `provider.streamSimple()` 由 `createProvider()` 实现，`apiFor(model)` 按 `model.api` 找到 `ProviderStreams`，调用其 `streamSimple()`（`packages/ai/src/models.ts:1208`）。
 6. 如果这个实现是 `lazyApi()` 包装的，第一次调用才执行 `load()`（`import("./xxx.ts")`）；加载失败同样变成错误事件（`packages/ai/src/api/lazy.ts:105`）。
-7. 具体适配器的 `streamSimple()` 先夹 reasoning 和 maxTokens，再调用 `stream()`。`stream()` 创建内层 `AssistantMessageEventStream`，启动异步 IIFE，构造 client、发请求、解析流，并持续 `push()` 事件（`packages/ai/src/api/openai-completions.ts:317`、`packages/ai/src/api/anthropic-messages.ts:694`）。
+7. 具体适配器的 `streamSimple()` 先夹 reasoning 和 maxTokens，再调用 `stream()`。`stream()` 创建内层 `AssistantMessageEventStream`，启动异步 IIFE，构造 client、发请求、解析流，并持续 `push()` 事件（`packages/ai/src/api/openai-completions.ts:213`、`packages/ai/src/api/anthropic-messages.ts:694`）。
 8. `lazyStream` 的 `forwardStream()` 把内层事件逐个转发到外层，同时把事件和最终结果交给 telemetry observer；内层结束后调用 `outer.end(result)`（`packages/ai/src/api/lazy.ts:42`）。
 
 时序上，`start` 一定在鉴权和 HTTP 响应头之后：
@@ -184,15 +184,15 @@ AssistantMessageEventStream
 
 有三个边界值得单独记住：
 
-- **`Models` 的请求入口不会因为鉴权失败同步抛错。** 错误会以 `stopReason: "error"` 的 `AssistantMessage` 出现在 `error` 事件里，usage 全为 0（`packages/ai/src/api/lazy.ts:4`、`packages/ai/src/api/lazy.ts:82`）。测试也固定了这个行为：未知 provider 返回错误流而不是抛出（`packages/ai/test/models-runtime.test.ts:1274`）。
-- **直接调用适配器的 `streamSimple()` 可能同步抛错。** 例如 OpenAI Completions 的 `streamSimple()` 在缺少 API key 时立即调用 `getClientApiKey()` 并抛出；`StreamFunction` 的类型注释明确允许这种“请求建立阶段”的同步异常（`packages/ai/src/api/openai-completions.ts:746`、`packages/ai/src/types.ts:411`）。走 `Models` 时，这一步被包在异步 setup 里，所以行为不同。
-- **`start` 之后不再有“同步异常”这回事。** 适配器的 catch 会把错误写进最终消息，推 `error` 事件并 `end()`；调用方应该同时处理事件和 `result()`，不能只等 Promise reject（`packages/ai/src/api/openai-completions.ts:717`）。
+- **`Models` 的请求入口不会因为鉴权失败同步抛错。** 错误会以 `stopReason: "error"` 的 `AssistantMessage` 出现在 `error` 事件里，usage 全为 0（`packages/ai/src/api/lazy.ts:4`、`packages/ai/src/api/lazy.ts:82`）。测试也固定了这个行为：未知 provider 返回错误流而不是抛出（`packages/ai/test/models-runtime.test.ts:1300`）。
+- **直接调用适配器的 `streamSimple()` 可能同步抛错。** 例如 OpenAI Completions 的 `streamSimple()` 在缺少 API key 时立即调用 `getClientApiKey()` 并抛出；`StreamFunction` 的类型注释明确允许这种“请求建立阶段”的同步异常（`packages/ai/src/api/openai-completions.ts:657`、`packages/ai/src/types.ts:419`）。走 `Models` 时，这一步被包在异步 setup 里，所以行为不同。
+- **`start` 之后不再有“同步异常”这回事。** 适配器的 catch 会把错误写进最终消息，推 `error` 事件并 `end()`；调用方应该同时处理事件和 `result()`，不能只等 Promise reject（`packages/ai/src/api/openai-completions.ts:628`）。
 
 ## 流式协议与工具调用
 
 ### 消息模型
 
-`Message` 是四种角色的 tagged union：`system`、`user`、`assistant`、`toolResult`（`packages/ai/src/types.ts:677`）。
+`Message` 是四种角色的 tagged union：`system`、`user`、`assistant`、`toolResult`（`packages/ai/src/types.ts:691`）。
 
 | 类型 | 关键字段 | 说明 |
 | --- | --- | --- |
@@ -201,9 +201,9 @@ AssistantMessageEventStream
 | `AssistantMessage` | `content`、`api`、`provider`、`model`、`usage`、`stopReason` | 一次完整响应；可以包含 text/thinking/toolCall |
 | `ToolResultMessage` | `toolCallId`、`toolName`、`content`、`isError` | 工具结果支持文本和图片；`details` 不进入模型上下文 |
 
-`AssistantMessage` 还带 `responseModel`、`responseId`、`providerThinkingLevel`、`thinkingLevel`、`diagnostics`、`errorMessage`、`rawStopReason`、`durationMs` 等诊断字段（`packages/ai/src/types.ts:603`）。这些字段不参与下一轮请求的发送，但对日志、成本归因和 UI 展示有用。`durationMs` 由 `AssistantMessageEventStream` 在最终消息上补写，使用单调时钟；如果消息的 `timestamp` 早于流的创建时间（例如延迟 fetch 到的 deferred 结果），则不会补写（`packages/ai/src/utils/event-stream.ts:91`）。
+`AssistantMessage` 还带 `responseModel`、`responseId`、`providerThinkingLevel`、`thinkingLevel`、`diagnostics`、`errorMessage`、`rawStopReason`、`durationMs` 等诊断字段（`packages/ai/src/types.ts:617`）。这些字段不参与下一轮请求的发送，但对日志、成本归因和 UI 展示有用。`durationMs` 由 `AssistantMessageEventStream` 在最终消息上补写，使用单调时钟；如果消息的 `timestamp` 早于流的创建时间（例如延迟 fetch 到的 deferred 结果），则不会补写（`packages/ai/src/utils/event-stream.ts:91`）。
 
-`Context` 是调用方输入：`systemPrompt`、`messages`、`tools`。`normalizeContext()` 把前两者折叠成首个 system message，然后才产出带 brand 的 `TranscriptContext`。只有这个函数能产出该类型，避免原始 `Context` 意外进入 provider 代码（`packages/ai/src/types.ts:811`、`packages/ai/src/types.ts:825`、`packages/ai/src/utils/transcript.ts:30`）。
+`Context` 是调用方输入：`systemPrompt`、`messages`、`tools`。`normalizeContext()` 把前两者折叠成首个 system message，然后才产出带 brand 的 `TranscriptContext`。只有这个函数能产出该类型，避免原始 `Context` 意外进入 provider 代码（`packages/ai/src/types.ts:825`、`packages/ai/src/types.ts:839`、`packages/ai/src/utils/transcript.ts:30`）。
 
 ### 事件协议
 
@@ -217,7 +217,7 @@ start
 done
 ```
 
-失败时以 `error` 结束；如果在生成开始前就失败，可以直接从 `error` 开始（`packages/ai/src/types.ts:830`）。
+失败时以 `error` 结束；如果在生成开始前就失败，可以直接从 `error` 开始（`packages/ai/src/types.ts:844`）。
 
 | 事件 | 关键负载 | 语义 |
 | --- | --- | --- |
@@ -232,7 +232,7 @@ done
 | `done` | `reason`、`message` | 正常终止；`reason` 只能是 `stop`/`length`/`toolUse`/`deferred` |
 | `error` | `reason`、`error` | 异常终止；`reason` 只能是 `aborted`/`error` |
 
-`partial` 是“到目前为止的可见响应”，不是事件时刻的快照。文本和思考块在 `*_start` 时为空，随后通过 delta 增长，直到 `*_end` 给出权威内容；工具调用在 `toolcall_start` 时的参数由 provider 决定，`toolcall_delta` 只承载后续 JSON 文本（`packages/ai/src/types.ts:839`）。消费者如果要保留历史快照，必须自己复制；pi-agent-core 在消费时会把 `event.partial` 浅拷贝后发给 UI（`packages/agent/src/agent-loop.ts:431`）。
+`partial` 是“到目前为止的可见响应”，不是事件时刻的快照。文本和思考块在 `*_start` 时为空，随后通过 delta 增长，直到 `*_end` 给出权威内容；工具调用在 `toolcall_start` 时的参数由 provider 决定，`toolcall_delta` 只承载后续 JSON 文本（`packages/ai/src/types.ts:853`）。消费者如果要保留历史快照，必须自己复制；pi-agent-core 在消费时会把 `event.partial` 浅拷贝后发给 UI（`packages/agent/src/agent-loop.ts:431`）。
 
 ### `AssistantMessageEventStream`
 
@@ -243,13 +243,13 @@ done
 - `result()`：返回最终 `AssistantMessage` 的 Promise；`done` 取 `event.message`，`error` 取 `event.error`（`packages/ai/src/utils/event-stream.ts:86`、`packages/ai/src/utils/event-stream.ts:101`）。
 - `end(result?)`：标记完成；只有传入 `result` 时才解析最终 Promise（`packages/ai/src/utils/event-stream.ts:60`）。
 
-这带来一个容易踩的边界：如果生产者只调用 `end()` 而没有先发 `done`/`error`，也没有传 `result`，异步迭代会结束，但 `result()` 永远不解析。实际适配器都保证发终止事件；编写自定义 provider 或扩展时，应把“必须发 `done`/`error`”当成硬契约（`packages/ai/src/types.ts:834`）。
+这带来一个容易踩的边界：如果生产者只调用 `end()` 而没有先发 `done`/`error`，也没有传 `result`，异步迭代会结束，但 `result()` 永远不解析。实际适配器都保证发终止事件；编写自定义 provider 或扩展时，应把“必须发 `done`/`error`”当成硬契约（`packages/ai/src/types.ts:848`）。
 
 `lazyStream()` 在这一层上又包了一层：外层流的 `push()` 会同步转发，`forwardStream()` 在内层迭代结束后调用 `end(result)`；如果内层提供了 `result()`，以它为准（`packages/ai/src/api/lazy.ts:48`）。telemetry observer 绑定在转发路径上，不需要适配器感知。
 
 ### stopReason 与 usage
 
-`StopReason` 有七个值：`pending`、`stop`、`length`、`toolUse`、`error`、`aborted`、`deferred`（`packages/ai/src/types.ts:507`）。
+`StopReason` 有七个值：`pending`、`stop`、`length`、`toolUse`、`error`、`aborted`、`deferred`（`packages/ai/src/types.ts:521`）。
 
 | 值 | 含义 | 谁产生 |
 | --- | --- | --- |
@@ -261,14 +261,14 @@ done
 | `aborted` | 调用方中止 | signal 触发 |
 | `deferred` | 返回了延迟句柄 | 支持 deferred 的 provider |
 
-stop reason 的映射是适配器职责。Anthropic 把 `end_turn` 映射为 `stop`、`max_tokens` 映射为 `length`、`tool_use` 映射为 `toolUse`、`refusal` 映射为 `error`、`pause_turn` 视为 `stop`（`packages/ai/src/api/anthropic-messages.ts:1830`）。OpenAI Completions 把 `stop`/`end` 映射为 `stop`、`length` 映射为 `length`、`function_call`/`tool_calls` 映射为 `toolUse`、`content_filter`/`network_error` 映射为 `error`（`packages/ai/src/api/openai-completions.ts:1579`）。
+stop reason 的映射是适配器职责。Anthropic 把 `end_turn` 映射为 `stop`、`max_tokens` 映射为 `length`、`tool_use` 映射为 `toolUse`、`refusal` 映射为 `error`、`pause_turn` 视为 `stop`（`packages/ai/src/api/anthropic-messages.ts:1830`）。OpenAI Completions 把 `stop`/`end` 映射为 `stop`、`length` 映射为 `length`、`function_call`/`tool_calls` 映射为 `toolUse`、`content_filter`/`network_error` 映射为 `error`（`packages/ai/src/api/openai-completions.ts:1506`）。
 
-`Usage` 包含 `input`、`output`、`cacheRead`、`cacheWrite`、可选的 `cacheWrite1h`、`reasoning`、`totalTokens` 和 `cost`（`packages/ai/src/types.ts:477`）。几个关键约定：
+`Usage` 包含 `input`、`output`、`cacheRead`、`cacheWrite`、可选的 `cacheWrite1h`、`reasoning`、`totalTokens` 和 `cost`（`packages/ai/src/types.ts:485`）。几个关键约定：
 
 - `reasoning` 是 `output` 的子集，不是额外 token；提供商会把它作为 output 明细返回。
 - `cacheWrite1h` 目前只有 Anthropic 报告；它用于区分 1 小时缓存写入的 2 倍价格（`packages/ai/src/models.ts:1300`）。
 - `calculateCost()` 会按 `input + cacheRead + cacheWrite` 选择价格阶梯，然后写入 `usage.cost`；它直接修改传入的 usage 对象（`packages/ai/src/models.ts:1289`）。
-- `cost.totalFromProvider` 为 true 时，`total` 是厂商账单金额；否则是目录估算价（`packages/ai/src/types.ts:500`）。
+- `cost.totalFromProvider` 为 true 时，`total` 是厂商账单金额；否则是目录估算价（`packages/ai/src/types.ts:514`）。
 
 pi-ai 只计算单次响应。跨轮次累计、按会话汇总、预算限制由宿主完成；`estimateContextTokens()` 则提供了“最近一次 usage + 后续消息估算”的上下文用量近似（`packages/ai/src/utils/estimate.ts:97`）。
 
@@ -290,7 +290,7 @@ interface ToolCall {
 }
 ```
 
-定义见 `packages/ai/src/types.ts:462`。`arguments` 在流结束前可能是部分对象；`argumentsError` 表示模型发来的完整参数文本不是合法 JSON 对象，此时 `arguments` 为 `{}`，错误文本会保留原始内容，供校验层报告给模型（`packages/ai/src/utils/json-parse.ts:106`）。
+定义见 `packages/ai/src/types.ts:470`。`arguments` 在流结束前可能是部分对象；`argumentsError` 表示模型发来的完整参数文本不是合法 JSON 对象，此时 `arguments` 为 `{}`，错误文本会保留原始内容，供校验层报告给模型（`packages/ai/src/utils/json-parse.ts:106`）。
 
 #### 四类适配器的差异
 
@@ -301,7 +301,7 @@ interface ToolCall {
 | `anthropic-messages` | `content_block_start` 的 `tool_use` + `input_json_delta` | 初始 input 可能非空，后续 JSON 分片 | `finish()` |
 | `google-generative-ai` | `part.functionCall` | 厂商不给增量，适配器合成一次 delta | 直接使用完整 `args` |
 
-OpenAI Completions 为每个流式工具调用维护 `ToolCallArgumentsStream`，按流索引和 id 双向查块；`toolcall_delta` 的 `delta` 是原始 JSON 文本，`partial` 里的 `arguments` 是解析后的当前快照（`packages/ai/src/api/openai-completions.ts:498`、`packages/ai/src/api/openai-completions.ts:659`）。
+OpenAI Completions 为每个流式工具调用维护 `ToolCallArgumentsStream`，按流索引和 id 双向查块；`toolcall_delta` 的 `delta` 是原始 JSON 文本，`partial` 里的 `arguments` 是解析后的当前快照（`packages/ai/src/api/openai-completions.ts:405`、`packages/ai/src/api/openai-completions.ts:570`）。
 
 OpenAI Responses 的 tool call id 是 `${call_id}|${id}`，因为 Responses 的 `call_id` 和 item `id` 都需要保留；在 `response.output_item.done` 时用 `finish()` 得到最终参数（`packages/ai/src/api/openai-responses-shared.ts:600`、`packages/ai/src/api/openai-responses-shared.ts:817`）。如果流以 `toolUse` 结束但仍有未收到 `output_item.done` 的调用，适配器会直接报错，避免把截断的参数交给工具执行层（`packages/ai/src/api/openai-responses-shared.ts:855`）。
 
@@ -341,7 +341,7 @@ Google 的 `functionCall.args` 通常是一次性完整的对象，没有增量 
 - `{ type: "json_schema", strict: "prefer" | "require" }`：要求提供商做 JSON Schema 约束采样；
 - `{ type: "grammar", variants: { openai_lark?, openai_regex? } }`：要求提供商做语法约束采样。
 
-定义见 `packages/ai/src/types.ts:773`。这不是运行时校验，而是把 schema 编译成厂商的约束解码配置。
+定义见 `packages/ai/src/types.ts:787`。这不是运行时校验，而是把 schema 编译成厂商的约束解码配置。
 
 `resolveJsonSchemaStrictSampling()` 的规则是：
 
@@ -414,7 +414,7 @@ catalog/build.ts            按固定顺序构建：models -> compat/families ->
 
 这样做有四个具体收益：
 
-1. **静态类型来自字面量。** TypeScript 能从 JSON 导入推断字面量类型；`ChatModelCatalog<typeof values, "anthropic">` 把每个 `type:id` 映射成带具体 `api` 的 `Model`，`getBuiltinModel()` 因此能返回 `Model<"anthropic-messages">` 而不是宽泛的 `Model<Api>`（`packages/ai/src/model-catalog.ts:30`、`packages/ai/src/providers/all.ts:63`）。
+1. **静态类型来自字面量。** TypeScript 能从 JSON 导入推断字面量类型；`ChatModelCatalog<typeof values, "anthropic">` 把每个 `type:id` 映射成带具体 `api` 的 `Model`，`getBuiltinModel()` 因此能返回 `Model<"anthropic-messages">` 而不是宽泛的 `Model<Api>`（`packages/ai/src/model-catalog.ts:30`、`packages/ai/src/providers/all.ts:64`）。
 2. **按 provider 拆包，便于 tree-shaking。** 每个 provider 一个 shard，`providers/all.ts` 是唯一聚合点；不导入 `providers/all` 就不会把全部目录带进来。根入口甚至不导入 `models.generated.ts`，以保证核心无目录副作用（`packages/ai/src/index.ts:1`、`packages/ai/src/providers/all.ts:1`）。
 3. **构建期校验，运行时零解析逻辑。** 生成器在写入前校验 schema 版本、文件结构与 `type:id` 一致性；运行时的 `.models.ts` 只做一次 `flatten*ModelCatalog()` 调用，不需要扫描目录、读 manifest 或做运行时校验（`packages/ai/scripts/model-data.ts:296`、`packages/ai/src/model-catalog.ts:53`）。
 4. **原子更新与可审阅 diff。** 生成文件带 “auto-generated” 头，数据损坏时整套回滚；这比运行时读一份可能写坏的 JSON 更可控（`packages/ai/catalog/generate.ts:187`、`packages/ai/catalog/generate.ts:249`）。
@@ -432,7 +432,7 @@ catalog/build.ts            按固定顺序构建：models -> compat/families ->
 3. 过滤掉当前版本不认识的模型类型；
 4. 通过 `publish({ persist, update })` 同时写入 `ModelsStore` 和内存状态（`packages/ai/src/models.ts:1180`）。
 
-静态基线和动态覆盖的合并规则是“按 `type + id` 覆盖，保留未覆盖的基线”（`packages/ai/src/models.ts:1130`）。Radius 不走这条规则：它的网关目录是账号级完整目录，一旦拿到就整体替换基线（`packages/ai/src/providers/radius.ts:35`）。
+静态基线和动态覆盖的合并规则是“按 `type + id` 覆盖，保留未覆盖的基线”（`packages/ai/src/models.ts:1130`）。Radius 不走这条规则：它的网关目录是账号级完整目录，一旦拿到就整体替换基线（`packages/ai/src/providers/radius.ts:40`）。
 
 `Models.refresh()` 是刷新调度器：
 
@@ -486,7 +486,7 @@ OAuth 的分工是：provider 实现 `login()`、`refresh()`、`toAuth()`；`Mod
 - NVIDIA NIM：`X-BILLING-INVOKE-ORIGIN`；
 - OpenCode：`x-opencode-client`。
 
-实现见 `packages/ai/src/utils/identity.ts:107`。这些头是“默认头”，各适配器会按“identity -> model.headers -> 请求 headers”的顺序合并，显式 headers 可以覆盖，值为 `null` 可以删除（`packages/ai/src/api/openai-completions.ts:762`）。
+实现见 `packages/ai/src/utils/identity.ts:107`。这些头是“默认头”，各适配器会按“identity -> model.headers -> 请求 headers”的顺序合并，显式 headers 可以覆盖，值为 `null` 可以删除（`packages/ai/src/api/openai-completions.ts:673`）。
 
 Anthropic 的 OAuth 路径是一个重要例外：当凭据形如 `sk-ant-oat...` 时，适配器把它当作 OAuth token，使用 Bearer 认证，并发送 Claude Code 的 `user-agent`/`x-app` 头；它不会应用调用方的 client identity。同时请求的 system 字段会被加上 Claude Code 的身份提示（`packages/ai/src/api/anthropic-messages.ts:1141`、`packages/ai/src/api/anthropic-messages.ts:1169`、`packages/ai/src/api/anthropic-messages.ts:1360`）。因此“同一个 transcript 换一种 Anthropic 认证方式”并不是完全等价的重放。
 
@@ -501,7 +501,7 @@ Anthropic 的 OAuth 路径是一个重要例外：当凭据形如 `sk-ant-oat...
 
 源码见 `packages/ai/src/models.ts:884`。适配器拿到的 `options.apiKey` 已经解析完成，`options.headers` 已经合并完成，`model.baseUrl` 已经应用 auth 覆盖。适配器只需把这些值交给 SDK：
 
-- OpenAI Completions：`new OpenAI({ apiKey, baseURL: model.baseUrl, defaultHeaders })`（`packages/ai/src/api/openai-completions.ts:762`）；
+- OpenAI Completions：`new OpenAI({ apiKey, baseURL: model.baseUrl, defaultHeaders })`（`packages/ai/src/api/openai-completions.ts:673`）；
 - Anthropic：`new Anthropic({ apiKey / authToken, baseURL, defaultHeaders })`，OAuth 和 Copilot 分支分别处理（`packages/ai/src/api/anthropic-messages.ts:1145`）；
 - Google：`new GoogleGenAI({ apiKey, httpOptions: { baseUrl, headers } })`（`packages/ai/src/api/google-generative-ai.ts:350`）。
 
@@ -527,7 +527,7 @@ Anthropic 的 OAuth 路径是一个重要例外：当凭据形如 `sk-ant-oat...
 - 检查 `signal.aborted`，优先标记 `aborted`；
 - 如果流没有 finish reason，抛错；
 - 如果 stop reason 是 `error`/`aborted`，抛错；
-- catch 中把 `output.stopReason` 设为 `aborted` 或 `error`，格式化 error message，推 `error` 事件，再 `end()`（`packages/ai/src/api/openai-completions.ts:695`、`packages/ai/src/api/anthropic-messages.ts:1039`）。
+- catch 中把 `output.stopReason` 设为 `aborted` 或 `error`，格式化 error message，推 `error` 事件，再 `end()`（`packages/ai/src/api/openai-completions.ts:606`、`packages/ai/src/api/anthropic-messages.ts:1039`）。
 
 厂商错误对象先经过 `normalizeProviderError()` 提取 status/body/message，再由 `formatProviderError()` 生成展示文本；连接错误会沿 `cause` 链取最深的原因，避免只看到 “Connection error.”（`packages/ai/src/utils/error-body.ts:40`、`packages/ai/src/utils/error-body.ts:157`）。`AssistantMessage.diagnostics` 用于记录“已恢复”的事件，例如 strict tool 降级或 Anthropic 的输入转换，不进入模型上下文。
 
@@ -543,7 +543,7 @@ pi-ai 里有两种不同层次的重试，不能混为一谈。
 - 支持 `retry-after` / `retry-after-ms`；超过 `maxRetryDelayMs`（默认 60 秒）时立即失败，把延迟交给上层处理；
 - 退避是 `min(0.5 * 2^retryIndex, 8)` 秒，再乘 0.75 到 1 的抖动；
 - sleep 可被 signal 中断；
-- 适配器调用 SDK 时固定 `maxRetries: 0`，由这个 helper 接管重试，避免 SDK 自己的计时器忽略 abort（`packages/ai/src/utils/provider-retry.ts:32`、`packages/ai/src/utils/provider-retry.ts:115`、`packages/ai/src/api/openai-completions.ts:387`）。
+- 适配器调用 SDK 时固定 `maxRetries: 0`，由这个 helper 接管重试，避免 SDK 自己的计时器忽略 abort（`packages/ai/src/utils/provider-retry.ts:32`、`packages/ai/src/utils/provider-retry.ts:115`、`packages/ai/src/api/openai-completions.ts:294`）。
 
 **assistant 回合重试**由 `retryAssistantCall()` 提供，但它是给调用方用的工具，不是自动行为：
 
@@ -552,7 +552,7 @@ pi-ai 里有两种不同层次的重试，不能混为一谈。
 - `stopReason !== "error"` 视为成功；
 - 只有 `isRetryableAssistantError()` 为真且还有预算时才重试；
 - 退避为 `baseDelayMs * 2^(attempt-1)`，由 `maxAgentDelayMs` 封顶，默认 60 秒；
-- 重试期间的 abort 会被归一化成 `stopReason: "aborted"` 的消息（`packages/ai/src/utils/retry.ts:254`、`packages/ai/src/utils/retry.ts:280`、`packages/ai/src/utils/retry.ts:191`）。
+- 重试期间的 abort 会被归一化成 `stopReason: "aborted"` 的消息（`packages/ai/src/utils/retry.ts:268`、`packages/ai/src/utils/retry.ts:294`、`packages/ai/src/utils/retry.ts:205`）。
 
 `isRetryableAssistantError()` 的判定顺序是：
 
@@ -560,9 +560,9 @@ pi-ai 里有两种不同层次的重试，不能混为一谈。
 2. 先匹配“不可重试”的额度/账单模式（`GoUsageLimitError`、`insufficient_quota`、`billing`、`quota exceeded` 等），命中就返回 false；
 3. 再匹配“可重试”的网络/限流/上游错误模式（overloaded、rate limit、429/5xx、connection reset、stream ended 等）。
 
-实现见 `packages/ai/src/utils/retry.ts:315`，模式表在 `:7` 和 `:37`。这些正则覆盖了大量厂商原文，因此它不是严格的错误分类器，而是基于文本的启发式；新增 provider 或厂商改文案时可能需要补模式。
+实现见 `packages/ai/src/utils/retry.ts:329`，模式表在 `:7` 和 `:37`。这些正则覆盖了大量厂商原文，因此它不是严格的错误分类器，而是基于文本的启发式；新增 provider 或厂商改文案时可能需要补模式。
 
-**上下文溢出不归重试管。** `retry.ts` 的注释明确要求调用方先处理 overflow，再考虑重试（`packages/ai/src/utils/retry.ts:307`）。coding-agent 也是这样做的：重试前先用 `isContextOverflow()` 排除溢出，再交给 `isRetryableAssistantError()`（`packages/coding-agent/src/core/agent-session.ts:3883`）。
+**上下文溢出不归重试管。** `retry.ts` 的注释明确要求调用方先处理 overflow，再考虑重试（`packages/ai/src/utils/retry.ts:321`）。coding-agent 也是这样做的：重试前先用 `isContextOverflow()` 排除溢出，再交给 `isRetryableAssistantError()`（`packages/coding-agent/src/core/agent-session.ts:3949`）。
 
 ### 重试如何避免重复计费和重复工具调用
 
@@ -578,7 +578,7 @@ pi-ai 里有两种不同层次的重试，不能混为一谈。
 - `operationSignal()` 把可选的 signal 变成具体 signal，避免内部到处判空；
 - `raceWithAbortSignal()` 让等待中的操作可取消，同时保留对原 Promise 的 rejection 处理，避免 unhandled rejection（`packages/ai/src/utils/abort.ts:8`）；
 - 适配器在请求前检查 `signal.aborted`，在流循环中检查，在收尾时再检查一次；
-- abort 是终态：不重试，最终消息的 `stopReason` 为 `aborted`（`packages/ai/src/utils/retry.ts:267`）。
+- abort 是终态：不重试，最终消息的 `stopReason` 为 `aborted`（`packages/ai/src/utils/retry.ts:281`）。
 
 `lazyStream` 的 setup 失败也会看 signal：如果 signal 已 abort，错误事件的 reason 是 `aborted`，否则是 `error`（`packages/ai/src/api/lazy.ts:82`）。这保证了“调用方取消”和“鉴权失败”在协议层可区分。
 
@@ -590,9 +590,9 @@ pi-ai 里有两种不同层次的重试，不能混为一谈。
 2. **静默溢出**：请求成功，但 `usage.input + usage.cacheRead > contextWindow`（z.ai 风格的接受后截断）；
 3. **长度截断型溢出**：`stopReason === "length"` 且 `usage.output === 0`，输入几乎填满窗口（Xiaomi MiMo 风格）。
 
-实现见 `packages/ai/src/utils/overflow.ts:144`。模式表在 `:39`，覆盖 Anthropic、OpenAI、Google、xAI、Groq、OpenRouter、Together、llama.cpp、LM Studio、MiniMax、Kimi、Mistral、Ollama、DashScope 等厂商的原文，并对 413 做了状态码级匹配。
+实现见 `packages/ai/src/utils/overflow.ts:147`。模式表在 `:39`，覆盖 Anthropic、OpenAI、Google、xAI、Groq、OpenRouter、Together、llama.cpp、LM Studio、MiniMax、Kimi、Mistral、Ollama、DashScope 等厂商的原文，并对 413 做了状态码级匹配。
 
-它只返回布尔值，不做压缩、不自动重试。`isRecoverableLength()` 则判断“长度停止是否早于期望的输出上限”，供调用方做一次有界的压缩后重试（`packages/ai/src/utils/overflow.ts:186`）。
+它只返回布尔值，不做压缩、不自动重试。`isRecoverableLength()` 则判断“长度停止是否早于期望的输出上限”，供调用方做一次有界的压缩后重试（`packages/ai/src/utils/overflow.ts:189`）。
 
 pi-ai 还有一层预防：`buildBaseOptions()` 会用 `estimateContextTokens()` 估算输入，把 `maxTokens` 夹到 `contextWindow - input - margin` 之内；margin 至少 4096 token，并随输入增长到 15%。这不是精确 tokenizer，估算比例是 3.5 字符/token（`packages/ai/src/api/simple-options.ts:26`、`packages/ai/src/utils/estimate.ts:15`）。它能减少溢出，但不能替代 `isContextOverflow()`。
 
@@ -600,7 +600,7 @@ pi-ai 还有一层预防：`buildBaseOptions()` 会用 `estimateContextTokens()`
 
 ### transcript 的结构
 
-`TranscriptContext` 的核心约定是：**system prompt 和工具声明在 system message 里，不在 `context` 顶层字段上**。`normalizeContext()` 把 `systemPrompt` 和 `tools` 折叠成首个 system message；`Context` 只在公开入口出现（`packages/ai/src/utils/transcript.ts:30`、`packages/ai/src/types.ts:805`）。
+`TranscriptContext` 的核心约定是：**system prompt 和工具声明在 system message 里，不在 `context` 顶层字段上**。`normalizeContext()` 把 `systemPrompt` 和 `tools` 折叠成首个 system message；`Context` 只在公开入口出现（`packages/ai/src/utils/transcript.ts:30`、`packages/ai/src/types.ts:819`）。
 
 后续的 system message 是“增量更新”，不是新一轮提示词：
 
@@ -657,7 +657,7 @@ assistantMsg.model === model.id
 - **工具调用 id 的原始形式**：跨提供商会被重写，虽然结果映射会同步，但外部系统如果依赖原始 id 做关联，需要自己记录。
 - **错误/中止的中间消息**：整条丢弃，不会进入新模型的上下文。
 - **图片**：目标模型不支持图片时变成占位文本；这不是无损降级，模型无法再看到图像。
-- **provider 侧 continuation 状态**：Anthropic 的 message threads、OpenAI 的 `previous_response_id`/缓存前缀、各家的 prompt cache 都是 provider 和模型相关的；切换模型后不能复用。pi-ai 的 `disableContinuation` 选项允许调用方显式关闭 continuation，用于 cache warming 等重放场景（`packages/ai/src/types.ts:265`）。
+- **provider 侧 continuation 状态**：Anthropic 的 message threads、OpenAI 的 `previous_response_id`/缓存前缀、各家的 prompt cache 都是 provider 和模型相关的；切换模型后不能复用。pi-ai 的 `disableContinuation` 选项允许调用方显式关闭 continuation，用于 cache warming 等重放场景（`packages/ai/src/types.ts:268`）。
 - **system prompt 的 provider 私有前缀**：Anthropic OAuth 会注入 Claude Code 身份提示；切换认证方式或 provider 后，这段前缀消失（`packages/ai/src/api/anthropic-messages.ts:1360`）。
 
 不会丢失的是“可移植语义”：user/assistant 的文本、工具名与参数、工具结果文本（以及目标模型支持时的图片）、system prompt 的可重放内容、当前工具集合。跨模型 handoff 的价值也在这里：它保留任务状态，而不承诺保留推理轨迹。
@@ -693,7 +693,7 @@ pi-ai 的导入图是分层设计的：
   导入全部 provider 工厂和全部目录；SDK 仍然 lazy
 ```
 
-根入口的注释明确说“core only, side-effect free: no generated catalogs, no provider factories, no api-registry, no OAuth implementations, no compat”（`packages/ai/src/index.ts:1`）。`providers/all.ts` 是唯一聚合所有内置 provider 的地方；它导入全部目录，但每个 provider 的 `api` 都是 lazy 包装器（`packages/ai/src/providers/all.ts:137`）。
+根入口的注释明确说“core only, side-effect free: no generated catalogs, no provider factories, no api-registry, no OAuth implementations, no compat”（`packages/ai/src/index.ts:1`）。`providers/all.ts` 是唯一聚合所有内置 provider 的地方；它导入全部目录，但每个 provider 的 `api` 都是 lazy 包装器（`packages/ai/src/providers/all.ts:141`）。
 
 `lazyApi()` 的实现很薄：`stream()` 和 `streamSimple()` 先返回外层流，第一次调用时才 `await load()`；`fetchDeferred`/`cancelDeferred` 也按 capability 决定是否暴露（`packages/ai/src/api/lazy.ts:105`）。`lazyOAuth()` 同理，provider 可以声明 OAuth 而不用把 Node-only 的登录流程打进初始 bundle（`packages/ai/src/auth/helpers.ts:40`）。
 
@@ -715,7 +715,7 @@ pi-ai 的导入图是分层设计的：
 
 ### faux provider 与测试契约
 
-`fauxProvider()` 是一个公开的测试替身，从根入口导出（`packages/ai/src/index.ts:34`）。它用脚本化的 `AssistantMessage` 模拟响应：
+`fauxProvider()` 是一个公开的测试替身，从根入口导出（`packages/ai/src/index.ts:36`）。它用脚本化的 `AssistantMessage` 模拟响应：
 
 ```ts
 const faux = fauxProvider({ tokenSize: { min: 1, max: 1 } });
@@ -735,7 +735,7 @@ faux.setResponses([
 - 工具参数用 `ToolCallArgumentsStream` 切块，所以 `toolcall_delta` 拼接起来就是完整 JSON；
 - 没有排队响应时返回 `stopReason: "error"` 的 “No more faux responses queued”；
 - 响应缺少终止 stop reason 时直接以错误结束；
-- 支持在第一个 chunk 前 abort、流中 abort、多工具调用、显式 error/aborted 消息（`packages/ai/src/providers/faux.ts:358`、`packages/ai/src/providers/faux.ts:446`、`packages/ai/src/providers/faux.ts:527`）。
+- 支持在第一个 chunk 前 abort、流中 abort、多工具调用、显式 error/aborted 消息（`packages/ai/src/providers/faux.ts:360`、`packages/ai/src/providers/faux.ts:448`、`packages/ai/src/providers/faux.ts:531`）。
 
 对应的测试固定了这些契约：
 
@@ -794,6 +794,7 @@ faux.setResponses([
 
 ## 继续阅读
 
+- [pi-ai 协议适配层深挖](./ai-protocols.md)：Anthropic / OpenAI Responses & Codex / Completions / Google / Bedrock 五大协议族的缓存、Thinking 签名与 Strict Tools 降级差异。
 - [项目全景与分层](./architecture.md)：pi 各包在整体架构中的位置。
 - [Agent 运行时](./agent-core.md)：pi-agent-core 如何消费事件流、执行工具、结束 turn。
 - [CLI 与运行模式](./coding-agent.md)：coding-agent 如何构造 `Models`、注入凭据存储和模型目录。

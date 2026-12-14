@@ -49,6 +49,7 @@ export default defineConfig({
 				text: "核心运行时",
 				items: [
 					{ text: "pi-ai：统一模型访问层", link: "/pi-ai" },
+					{ text: "pi-ai 协议适配层深挖", link: "/ai-protocols" },
 					{ text: "pi-agent-core：Agent 运行时", link: "/agent-core" },
 					{ text: "coding-agent：CLI 架构与运行模式", link: "/coding-agent" },
 					{ text: "会话、持久化与压缩", link: "/sessions" },
@@ -60,7 +61,10 @@ export default defineConfig({
 				text: "扩展与平台",
 				items: [
 					{ text: "扩展生态与 Pi 包", link: "/extensions" },
+					{ text: "MCP、Codemode 与远程执行", link: "/mcp-codemode" },
 					{ text: "平台化运行时：Durable 与 Chord", link: "/platform" },
+					{ text: "Chord 底层引擎深挖", link: "/chord-internals" },
+					{ text: "p4 产品层与桌面外壳", link: "/p4-app" },
 				],
 			},
 			{
@@ -99,7 +103,7 @@ export default defineConfig({
 		},
 		socialLinks: [{ icon: "github", link: "https://github.com/earendil-works/pi" }],
 		footer: {
-			message: "基于 pi 1.6.1 源码（commit ef17a41ad）的实现分析",
+			message: "基于 pi 1.9.1 源码（commit 7cf495dd7）的实现分析",
 			copyright: "MIT License",
 		},
 	},
